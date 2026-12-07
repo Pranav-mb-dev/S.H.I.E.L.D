@@ -95,3 +95,22 @@ def registry(bank, faults, sleep_rec):
     from shield.tools.faults import build_registry
 
     return build_registry(bank, faults, SystemClock(), sleep_rec)
+
+
+@pytest.fixture
+def policy():
+    from shield.policy.loader import load_policy
+
+    return load_policy().policy
+
+
+@pytest.fixture
+def blobs(conn):
+    from shield.core.blobs import BlobStore
+
+    return BlobStore(conn)
+
+
+@pytest.fixture
+def case_b_txns_raw(bank):
+    return bank.query_transactions("ACCT-1001", 30)

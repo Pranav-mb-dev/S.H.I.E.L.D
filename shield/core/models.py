@@ -7,7 +7,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from shield.core import trust as _trust
 from shield.core.canonical import sha256_hex
 from shield.core.stop_reasons import StopReason
 
@@ -132,6 +131,8 @@ class LabeledValue(_Frozen):
 
     @model_validator(mode="after")
     def _no_forged_trust(self) -> LabeledValue:
+        from shield.core import trust as _trust  # local: trust.py imports this module
+
         if self.trust is Trust.TRUSTED and not _trust._MINTING.get():
             object.__setattr__(self, "trust", Trust.UNTRUSTED)
         return self
