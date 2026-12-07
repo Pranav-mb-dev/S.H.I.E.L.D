@@ -40,3 +40,22 @@ def policy_path(tmp_path):
     dst = tmp_path / "policy.yaml"
     shutil.copyfile(str(files("shield.policy").joinpath("policy.yaml")), dst)
     return dst
+
+
+@pytest.fixture
+def conn(tmp_path):
+    from shield.core.db import open_core_db
+
+    c = open_core_db(tmp_path / "core.db")
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def log(conn):
+    from shield.core.audit_log import AuditLog
+    from shield.core.blobs import BlobStore
+    from shield.core.clock import FixedClock
+
+    clock = FixedClock(datetime(2026, 1, 1, tzinfo=timezone.utc), step=timedelta(milliseconds=10))
+    return AuditLog(conn, BlobStore(conn), clock)
