@@ -5,12 +5,14 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
-from shield.core import audit_log, blobs
+from shield.core import audit_log, blobs, cases, orders
 
 # Later tasks extend this tuple by editing this file.
 SCHEMA_INITS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     blobs.init_schema,
     audit_log.init_schema,
+    cases.init_schema,
+    orders.init_schema,
 )
 
 

@@ -128,3 +128,40 @@ def ledger(clock):
     from shield.core.budget import BudgetLedger
 
     return BudgetLedger(Budget(calls=100, tokens=100000, seconds=3600), clock)
+
+
+@pytest.fixture
+def lp():
+    from shield.policy.loader import load_policy
+
+    return load_policy()
+
+
+@pytest.fixture
+def case_b():
+    from shield.core.cases import CaseRecord
+
+    return CaseRecord(case_id="CASE-B", subject_account="ACCT-1001",
+                      flagged_txn_id="TXN-1", opened_by="analyst")
+
+
+@pytest.fixture
+def orders(case_b, lp, clock):
+    from shield.core.models import Role
+    from shield.core.orders import PlanChoice, build_orders
+
+    return build_orders(case_b, PlanChoice(roles=tuple(Role), days=30), lp, clock)
+
+
+@pytest.fixture
+def order_registry(conn, log, lp):
+    from shield.core.orders import OrderRegistry
+
+    return OrderRegistry(conn, log, lp.policy_hash)
+
+
+@pytest.fixture
+def store(conn, log, lp):
+    from shield.core.cases import CaseStore
+
+    return CaseStore(conn, log, lp.policy_hash)
