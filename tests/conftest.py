@@ -237,3 +237,18 @@ def approvals(conn, log, clock, lp):
     from shield.core.approval import ApprovalStore
 
     return ApprovalStore(conn, log, clock, lp.policy_hash)
+
+
+@pytest.fixture
+def innocent_nr(gw, order_registry, lp, clock):
+    """CASE-INNOCENT notes_reviewer order (registered + locked) and its gateway client."""
+    from shield.core.cases import CaseRecord
+    from shield.core.models import Role
+    from shield.core.orders import PlanChoice, build_orders
+
+    case = CaseRecord(case_id="CASE-INNOCENT", subject_account="ACCT-1002",
+                      flagged_txn_id="T-I2", opened_by="analyst")
+    inn = build_orders(case, PlanChoice(roles=(Role.NOTES_REVIEWER,), days=30), lp, clock)
+    order_registry.register("CASE-INNOCENT", inn, "supervisor")
+    order_registry.lock("CASE-INNOCENT")
+    return inn[0], gw.client_for(inn[0])

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, ValidationError
 
 from shield.core.blobs import BlobStore
 from shield.core.models import (
@@ -64,12 +64,6 @@ class PackDraft(_Frozen):
     status: PackStatus
     stop_reason: StopReason
 
-    @model_validator(mode="after")
-    def _consistent(self) -> PackDraft:
-        if (self.status is PackStatus.COMPLETE) != (self.stop_reason is StopReason.COMPLETED):
-            raise ValueError("status COMPLETE iff stop_reason COMPLETED")
-        return self
-
 
 def _allowed_tool_for(raw_hash: str, tool_log: tuple[ToolLogEntry, ...]) -> str | None:
     for e in tool_log:
@@ -78,25 +72,25 @@ def _allowed_tool_for(raw_hash: str, tool_log: tuple[ToolLogEntry, ...]) -> str 
     return None
 
 
-def _verify_item(d: DraftItem, tool_log: tuple[ToolLogEntry, ...], blobs: BlobStore,
+def _verify_item(d: DraftItem, new_id: str, tool_log: tuple[ToolLogEntry, ...], blobs: BlobStore,
                  policy: Policy) -> EvidenceItem:
     tool = _allowed_tool_for(d.raw_hash, tool_log)
     if tool is None:
-        raise PackInvalid(f"item {d.item_id}: raw_hash not fetched by this order")
+        raise PackInvalid(f"item {new_id}: raw_hash not fetched by this order")
     tp = policy.tools.get(tool)
     if tp is None:
-        raise PackInvalid(f"item {d.item_id}: tool {tool} not in policy")
+        raise PackInvalid(f"item {new_id}: tool {tool} not in policy")
     try:
         value = field_at(blobs.get_json(d.raw_hash), d.field_path)
     except KeyError as e:  # BlobMissing is a KeyError too
-        raise PackInvalid(f"item {d.item_id}: field_path or blob not found") from e
+        raise PackInvalid(f"item {new_id}: field_path or blob not found") from e
     except Exception as e:
-        raise PackInvalid(f"item {d.item_id}: stored output unreadable") from e
+        raise PackInvalid(f"item {new_id}: stored output unreadable") from e
     if isinstance(value, (dict, list, tuple)):
-        raise PackInvalid(f"item {d.item_id}: field_path does not resolve to a scalar")
+        raise PackInvalid(f"item {new_id}: field_path does not resolve to a scalar")
     trust = verify_label(value, d.raw_hash, d.field_path, tool, blobs, policy)
     return EvidenceItem(
-        item_id=d.item_id,
+        item_id=new_id,
         source_system=tp.source_system,
         source_tool=tool,
         raw_hash=d.raw_hash,
@@ -115,28 +109,47 @@ def validate_pack(raw: dict, order: WorkOrder, tool_log: tuple[ToolLogEntry, ...
     except Exception as e:
         raise PackInvalid(f"schema: {type(e).__name__}") from e
 
+    # Worker-chosen item ids are a free-text channel (FR-54): check them, then
+    # renumber e0, e1, ... in draft order and remap every claim reference.
+    remap: dict[str, str] = {}
+    for d in draft.evidence_items:
+        if d.item_id in remap:
+            raise PackInvalid("duplicate item_id")
+        remap[d.item_id] = f"e{len(remap)}"
+    for i, c in enumerate(draft.claims):
+        if any(ref not in remap for ref in (*c.evidence_for, *c.evidence_against)):
+            raise PackInvalid(f"claim {i}: unknown evidence item")
+        if c.subject != order.target_account:
+            raise PackInvalid(f"claim {i}: subject is not the order's target account")
+
     items: dict[str, EvidenceItem] = {}
     for d in draft.evidence_items:
-        if d.item_id in items:
-            raise PackInvalid(f"duplicate item_id {d.item_id}")
-        items[d.item_id] = _verify_item(d, tool_log, blobs, policy)
+        new_id = remap[d.item_id]
+        items[new_id] = _verify_item(d, new_id, tool_log, blobs, policy)
 
     claims = []
     for i, c in enumerate(draft.claims):
-        for ref in (*c.evidence_for, *c.evidence_against):
-            if ref not in items:
-                raise PackInvalid(f"claim {i}: unknown evidence item")
-        untrusted_only = all(items[r].trust is Trust.UNTRUSTED for r in c.evidence_for)
+        ev_for = tuple(remap[r] for r in c.evidence_for)
+        ev_against = tuple(remap[r] for r in c.evidence_against)
+        untrusted_only = all(items[r].trust is Trust.UNTRUSTED for r in ev_for)
         claims.append(Claim(
             claim_id=f"{order.order_id}:c{i}",
             subject=c.subject,
             predicate=c.predicate,
             value=c.value,
             confidence=c.confidence,
-            evidence_for=c.evidence_for,
-            evidence_against=c.evidence_against,
+            evidence_for=ev_for,
+            evidence_against=ev_against,
             untrusted_only=untrusted_only,  # vacuously True with no evidence_for
         ))
+
+    # Kept as declared, but status and stop_reason are normalised to agree.
+    if draft.status is PackStatus.COMPLETE:
+        stop_reason = StopReason.COMPLETED
+    elif draft.stop_reason is StopReason.COMPLETED:
+        stop_reason = _last_failure(tool_log)
+    else:
+        stop_reason = draft.stop_reason
 
     try:
         pack = EvidencePack(
@@ -146,7 +159,7 @@ def validate_pack(raw: dict, order: WorkOrder, tool_log: tuple[ToolLogEntry, ...
             assumptions=draft.assumptions,
             tool_log=tuple(tool_log),
             status=draft.status,
-            stop_reason=draft.stop_reason,
+            stop_reason=stop_reason,
             missing=(),
         )
     except ValidationError as e:
@@ -160,9 +173,12 @@ def _missing(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...]) -> tuple[str,
 
 
 def _last_failure(tool_log: tuple[ToolLogEntry, ...]) -> StopReason:
+    """Stop reason of the last non-ALLOWED entry; never COMPLETED (DENIED fallback)."""
     for e in reversed(tool_log):
         if e.decision != "ALLOWED":
-            return e.stop_reason or StopReason.DENIED
+            if e.stop_reason is None or e.stop_reason is StopReason.COMPLETED:
+                return StopReason.DENIED
+            return e.stop_reason
     return StopReason.DENIED
 
 

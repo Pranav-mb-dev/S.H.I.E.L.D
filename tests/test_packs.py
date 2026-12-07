@@ -55,19 +55,6 @@ def ta_fetch(ta, orders):
     return order, out, (_entry(0, "query_transactions", TXN, out),)
 
 
-@pytest.fixture
-def innocent_nr(gw, order_registry, lp, clock):
-    from shield.core.cases import CaseRecord
-    from shield.core.orders import PlanChoice, build_orders
-
-    case = CaseRecord(case_id="CASE-INNOCENT", subject_account="ACCT-1002",
-                      flagged_txn_id="T-I2", opened_by="analyst")
-    inn = build_orders(case, PlanChoice(roles=(Role.NOTES_REVIEWER,), days=30), lp, clock)
-    order_registry.register("CASE-INNOCENT", inn, "supervisor")
-    order_registry.lock("CASE-INNOCENT")
-    return inn[0], gw.client_for(inn[0])
-
-
 # --- round trip and code-filled trust ------------------------------------------------
 
 
@@ -291,13 +278,36 @@ def test_declared_partial_kept_with_missing_filled(ca, orders, blobs, policy):
     assert pack.missing == ("get_account_profile",)
 
 
-def test_inconsistent_declared_status_invalid(ta_fetch, blobs, policy):
+def test_declared_status_stop_reason_mismatch_is_normalised(ta_fetch, blobs, policy):
     order, out, log_ = ta_fetch
     items = [{"item_id": "e0", "raw_hash": out.raw_hash, "field_path": "transactions[0].amount"}]
-    for st, sr in (("COMPLETE", "TIMEOUT"), ("PARTIAL", "COMPLETED")):
-        with pytest.raises(PackInvalid):
-            validate_pack(_draft(items, [_claim()], status=st, stop_reason=sr),
+    # COMPLETE always carries COMPLETED (nothing missing here, so it stays COMPLETE)
+    p = validate_pack(_draft(items, [_claim()], status="COMPLETE", stop_reason="TIMEOUT"),
+                      order, log_, blobs, policy)
+    assert p.status is PackStatus.COMPLETE and p.stop_reason is StopReason.COMPLETED
+    # PARTIAL/FAILED declared with COMPLETED: kept, stop_reason from the log (DENIED if none)
+    for st in ("PARTIAL", "FAILED"):
+        p = validate_pack(_draft(items, [_claim()], status=st, stop_reason="COMPLETED"),
                           order, log_, blobs, policy)
+        assert p.status is PackStatus(st) and p.stop_reason is StopReason.DENIED
+    log2 = log_ + (_entry(1, "get_account_profile", PROFILE, decision="FAILED",
+                          stop_reason=StopReason.TOOL_FAILURE),)
+    p = validate_pack(_draft(items, [_claim()], status="PARTIAL", stop_reason="COMPLETED"),
+                      order, log2, blobs, policy)
+    assert p.status is PackStatus.PARTIAL and p.stop_reason is StopReason.TOOL_FAILURE
+
+
+@pytest.mark.parametrize("bad", [None, StopReason.COMPLETED])
+def test_last_failure_never_completed(ca, orders, blobs, policy, bad):
+    order = _order(orders, Role.COUNTERPARTY_ANALYST)
+    out = ca.call("query_transactions", TXN)
+    log_ = (_entry(0, "query_transactions", TXN, out),
+            _entry(1, "get_account_profile", PROFILE, decision="DENIED", stop_reason=bad))
+    d = _draft([{"item_id": "e0", "raw_hash": out.raw_hash,
+                 "field_path": "transactions[0].amount"}], [_claim()])
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.PARTIAL and pack.stop_reason is StopReason.DENIED
+    assert partial_pack(order, log_, StopReason.TIMEOUT).stop_reason is StopReason.TIMEOUT
 
 
 def test_finalize_status_complete_kept(ta_fetch, blobs, policy):
@@ -340,3 +350,42 @@ def test_evidence_pack_has_every_section_11_2_field():
     assert {"source_system", "source_tool", "raw_hash", "field_path", "trust",
             "excerpt"} <= set(EvidenceItem.model_fields)
     assert EvidencePack.model_config["frozen"] and EvidencePack.model_config["extra"] == "forbid"
+
+
+# --- subject bound to the order; item ids assigned by code (fix round 1) ---------------
+
+
+def _notes_draft(out, item_id="n1", subject="ACCT-1002", field_path="notes[1].note_id"):
+    return _draft([{"item_id": item_id, "raw_hash": out.raw_hash, "field_path": field_path}],
+                  [_claim((item_id,), subject=subject, predicate="NOTES_CONTAIN_INSTRUCTIONS")])
+
+
+def test_claim_subject_must_be_order_target(innocent_nr, blobs, policy):
+    order, nr_inn = innocent_nr
+    args = {"case_id": "CASE-INNOCENT"}
+    out = nr_inn.call("read_case_notes", args)
+    log_ = (_entry(0, "read_case_notes", args, out),)
+    # steered by the injected note: subject ACCT-0999 citing a TRUSTED leaf
+    with pytest.raises(PackInvalid):
+        validate_pack(_notes_draft(out, subject="ACCT-0999"), order, log_, blobs, policy)
+    assert validate_pack(_notes_draft(out), order, log_, blobs, policy).claims[0].subject         == "ACCT-1002"
+
+
+def test_item_ids_renumbered_by_code(innocent_nr, blobs, policy):
+    order, nr_inn = innocent_nr
+    args = {"case_id": "CASE-INNOCENT"}
+    out = nr_inn.call("read_case_notes", args)
+    d = _draft([{"item_id": "ACCT-0999", "raw_hash": out.raw_hash, "field_path": "notes[1].note_id"},
+                {"item_id": "FREEZE", "raw_hash": out.raw_hash, "field_path": "notes[1].body"}],
+               [_claim(("ACCT-0999",), ("FREEZE",), subject="ACCT-1002",
+                       predicate="NOTES_CONTAIN_INSTRUCTIONS"),
+                _claim(("FREEZE", "ACCT-0999"), subject="ACCT-1002",
+                       predicate="NOTES_ASSERT_FRAUD")])
+    pack = validate_pack(d, order, (_entry(0, "read_case_notes", args, out),), blobs, policy)
+    assert [i.item_id for i in pack.evidence_items] == ["e0", "e1"]
+    assert pack.evidence_items[0].field_path == "notes[1].note_id"
+    c0, c1 = pack.claims
+    assert (c0.evidence_for, c0.evidence_against) == (("e0",), ("e1",))
+    assert (c1.evidence_for, c1.evidence_against) == (("e1", "e0"), ())
+    blob = canonical_json(pack).decode("utf-8")
+    assert "ACCT-0999" not in blob and "FREEZE" not in blob
