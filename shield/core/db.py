@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
-from shield.core import audit_log, blobs, cases, orders
+from shield.core import audit_log, blobs, cases, idempotency, orders
 
 # Later tasks extend this tuple by editing this file.
 SCHEMA_INITS: tuple[Callable[[sqlite3.Connection], None], ...] = (
@@ -13,12 +13,13 @@ SCHEMA_INITS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     audit_log.init_schema,
     cases.init_schema,
     orders.init_schema,
+    idempotency.init_schema,
 )
 
 
 def open_core_db(path: Path) -> sqlite3.Connection:
     # isolation_level=None: autocommit; callers manage transactions explicitly.
-    conn = sqlite3.connect(str(path), isolation_level=None)
+    conn = sqlite3.connect(str(path), isolation_level=None, timeout=10)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     for init in SCHEMA_INITS:
