@@ -30,3 +30,13 @@ def order_factory():
         return WorkOrder.seal(**f)
 
     return make
+
+
+@pytest.fixture
+def policy_path(tmp_path):
+    import shutil
+    from importlib.resources import files
+
+    dst = tmp_path / "policy.yaml"
+    shutil.copyfile(str(files("shield.policy").joinpath("policy.yaml")), dst)
+    return dst

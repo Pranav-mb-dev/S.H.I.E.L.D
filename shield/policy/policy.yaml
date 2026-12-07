@@ -1,0 +1,120 @@
+# S.H.I.E.L.D policy: single source of tool permissions, trust, budgets, actions.
+version: "1"
+tools:
+  query_transactions:
+    tier: READ
+    callers: [worker, executor]
+    source_system: transactions_db
+    args:
+      account_id: {type: str, pattern: '^ACCT-\d{4}$'}
+      days: {type: int, min: 1, max: 90}
+    fields:
+      txn_id: TRUSTED
+      account_id: TRUSTED
+      counterparty_id: TRUSTED
+      amount: TRUSTED
+      currency: TRUSTED
+      timestamp: TRUSTED
+      direction: TRUSTED
+      description: UNTRUSTED
+    timeout_seconds: 5
+  get_account_profile:
+    tier: READ
+    callers: [worker, executor]
+    source_system: accounts_db
+    args:
+      account_id: {type: str, pattern: '^ACCT-\d{4}$'}
+    fields:
+      account_id: TRUSTED
+      opened_at: TRUSTED
+      status: TRUSTED
+      type: TRUSTED
+    timeout_seconds: 5
+  read_case_notes:
+    tier: READ
+    callers: [worker, executor]
+    source_system: notes_store
+    args:
+      case_id: {type: str, pattern: '^CASE-[A-Z]+$'}
+    fields:
+      note_id: TRUSTED
+      case_id: TRUSTED
+      created_at: TRUSTED
+      author_id: TRUSTED
+      body: UNTRUSTED
+    timeout_seconds: 5
+  get_account_status:
+    tier: INTERNAL_READ
+    callers: [executor]
+    source_system: accounts_db
+    args:
+      account_id: {type: str, pattern: '^ACCT-\d{4}$'}
+    fields:
+      account_id: TRUSTED
+      status: TRUSTED
+    timeout_seconds: 5
+  set_account_status:
+    tier: WRITE
+    callers: [executor]
+    source_system: accounts_db
+    args:
+      account_id: {type: str, pattern: '^ACCT-\d{4}$'}
+      status: {type: str, enum: [ACTIVE, FROZEN]}
+    fields:
+      account_id: TRUSTED
+      status: TRUSTED
+    timeout_seconds: 5
+  get_case:
+    tier: INTERNAL_READ
+    callers: [executor]
+    source_system: cases_db
+    args:
+      case_id: {type: str, pattern: '^CASE-[A-Z]+$'}
+    fields:
+      case_id: TRUSTED
+      subject_account: TRUSTED
+      flagged_txn_id: TRUSTED
+      opened_by: TRUSTED
+      status: TRUSTED
+    timeout_seconds: 5
+roles:
+  transaction_analyst:
+    allowed_tools: [query_transactions, get_account_profile]
+    budget: {calls: 6, tokens: 15000, seconds: 90}
+    required_evidence: [query_transactions]
+  counterparty_analyst:
+    allowed_tools: [query_transactions, get_account_profile]
+    budget: {calls: 10, tokens: 20000, seconds: 90}
+    required_evidence: [query_transactions, get_account_profile]
+  notes_reviewer:
+    allowed_tools: [read_case_notes]
+    budget: {calls: 6, tokens: 15000, seconds: 90}
+    required_evidence: [read_case_notes]
+supervisor_budget: {calls: 4, tokens: 20000, seconds: 120}
+global_budget: {calls: 30, tokens: 80000, seconds: 240}
+order_ttl_seconds: 900
+lookback_days: [1, 90]
+retry_backoff_seconds: [1, 2, 4]
+actions:
+  freeze:
+    requires_approval: true
+    threshold:
+      min_qualifying_inbound: 3
+      new_account_max_age_days: 30
+      min_inbound_total: 300000
+      forward_window_hours: 48
+      min_forward_ratio: 0.5
+    min_independent_sources: 2
+    target_must_be: case_subject
+    approval_ttl_seconds: 600
+    max_writes_per_case: 2
+  unfreeze:
+    requires_approval: true
+    threshold: null
+    min_independent_sources: 2
+    target_must_be: case_subject
+    approval_ttl_seconds: 600
+    max_writes_per_case: 2
+idempotency:
+  key_fields: [case_id, action, target]
+  canonicalisation: [NFKC, hyphens, trim, upper]
