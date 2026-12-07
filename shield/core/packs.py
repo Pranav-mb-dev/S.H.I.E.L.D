@@ -1,0 +1,192 @@
+"""Evidence pack validation: turn a worker's raw draft into a code-verified EvidencePack.
+
+The worker (an untrusted LLM) supplies only enums, numbers and references (FR-54).
+Code checks every reference against what this order actually fetched through the
+gateway (its tool_log), recomputes trust from policy for the stored value, assigns
+claim ids, and computes status and the missing list (FR-55, FR-56, PRD §10.5).
+"""
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from pydantic import Field, ValidationError, model_validator
+
+from shield.core.blobs import BlobStore
+from shield.core.models import (
+    Assumption,
+    Claim,
+    ClaimValue,
+    EvidenceItem,
+    EvidencePack,
+    PackStatus,
+    Predicate,
+    ToolLogEntry,
+    Trust,
+    WorkOrder,
+    _Frozen,
+)
+from shield.core.stop_reasons import StopReason
+from shield.core.trust import field_at, verify_label
+from shield.policy.loader import Policy
+
+# References are short identifiers only, so no free text can be smuggled through them.
+_ITEM_ID = r"^[A-Za-z0-9_-]{1,32}$"
+_HASH = r"^[0-9a-f]{64}$"
+_FIELD_PATH = r"^[A-Za-z0-9_]+(\[\d+\])*(\.[A-Za-z0-9_]+(\[\d+\])*)*$"
+_ItemRef = Annotated[str, Field(pattern=_ITEM_ID)]
+
+
+class PackInvalid(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class DraftClaim(_Frozen):
+    subject: str = Field(pattern=r"^ACCT-\d{4}$")
+    predicate: Predicate
+    value: ClaimValue
+    confidence: float = Field(ge=0, le=1)
+    evidence_for: tuple[_ItemRef, ...] = ()
+    evidence_against: tuple[_ItemRef, ...] = ()
+
+
+class DraftItem(_Frozen):
+    item_id: _ItemRef
+    raw_hash: str = Field(pattern=_HASH)
+    field_path: str = Field(pattern=_FIELD_PATH, max_length=128)
+
+
+class PackDraft(_Frozen):
+    claims: tuple[DraftClaim, ...]
+    evidence_items: tuple[DraftItem, ...]
+    assumptions: tuple[Assumption, ...] = ()
+    status: PackStatus
+    stop_reason: StopReason
+
+    @model_validator(mode="after")
+    def _consistent(self) -> PackDraft:
+        if (self.status is PackStatus.COMPLETE) != (self.stop_reason is StopReason.COMPLETED):
+            raise ValueError("status COMPLETE iff stop_reason COMPLETED")
+        return self
+
+
+def _allowed_tool_for(raw_hash: str, tool_log: tuple[ToolLogEntry, ...]) -> str | None:
+    for e in tool_log:
+        if e.decision == "ALLOWED" and e.raw_hash == raw_hash:
+            return e.tool
+    return None
+
+
+def _verify_item(d: DraftItem, tool_log: tuple[ToolLogEntry, ...], blobs: BlobStore,
+                 policy: Policy) -> EvidenceItem:
+    tool = _allowed_tool_for(d.raw_hash, tool_log)
+    if tool is None:
+        raise PackInvalid(f"item {d.item_id}: raw_hash not fetched by this order")
+    tp = policy.tools.get(tool)
+    if tp is None:
+        raise PackInvalid(f"item {d.item_id}: tool {tool} not in policy")
+    try:
+        value = field_at(blobs.get_json(d.raw_hash), d.field_path)
+    except KeyError as e:  # BlobMissing is a KeyError too
+        raise PackInvalid(f"item {d.item_id}: field_path or blob not found") from e
+    except Exception as e:
+        raise PackInvalid(f"item {d.item_id}: stored output unreadable") from e
+    if isinstance(value, (dict, list, tuple)):
+        raise PackInvalid(f"item {d.item_id}: field_path does not resolve to a scalar")
+    trust = verify_label(value, d.raw_hash, d.field_path, tool, blobs, policy)
+    return EvidenceItem(
+        item_id=d.item_id,
+        source_system=tp.source_system,
+        source_tool=tool,
+        raw_hash=d.raw_hash,
+        field_path=d.field_path,
+        trust=trust,
+        excerpt=str(value)[:200] if trust is Trust.TRUSTED else None,
+    )
+
+
+def validate_pack(raw: dict, order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
+                  blobs: BlobStore, policy: Policy) -> EvidencePack:
+    try:
+        draft = PackDraft.model_validate(raw)
+    except ValidationError as e:
+        raise PackInvalid(f"schema: {e.error_count()} error(s)") from e
+    except Exception as e:
+        raise PackInvalid(f"schema: {type(e).__name__}") from e
+
+    items: dict[str, EvidenceItem] = {}
+    for d in draft.evidence_items:
+        if d.item_id in items:
+            raise PackInvalid(f"duplicate item_id {d.item_id}")
+        items[d.item_id] = _verify_item(d, tool_log, blobs, policy)
+
+    claims = []
+    for i, c in enumerate(draft.claims):
+        for ref in (*c.evidence_for, *c.evidence_against):
+            if ref not in items:
+                raise PackInvalid(f"claim {i}: unknown evidence item")
+        untrusted_only = all(items[r].trust is Trust.UNTRUSTED for r in c.evidence_for)
+        claims.append(Claim(
+            claim_id=f"{order.order_id}:c{i}",
+            subject=c.subject,
+            predicate=c.predicate,
+            value=c.value,
+            confidence=c.confidence,
+            evidence_for=c.evidence_for,
+            evidence_against=c.evidence_against,
+            untrusted_only=untrusted_only,  # vacuously True with no evidence_for
+        ))
+
+    try:
+        pack = EvidencePack(
+            order_id=order.order_id,
+            claims=tuple(claims),
+            evidence_items=tuple(items.values()),
+            assumptions=draft.assumptions,
+            tool_log=tuple(tool_log),
+            status=draft.status,
+            stop_reason=draft.stop_reason,
+            missing=(),
+        )
+    except ValidationError as e:
+        raise PackInvalid(f"pack: {e.error_count()} error(s)") from e
+    return finalize_status(pack, order, tool_log)
+
+
+def _missing(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...]) -> tuple[str, ...]:
+    fetched = {e.tool for e in tool_log if e.decision == "ALLOWED"}
+    return tuple(t for t in order.required_evidence if t not in fetched)
+
+
+def _last_failure(tool_log: tuple[ToolLogEntry, ...]) -> StopReason:
+    for e in reversed(tool_log):
+        if e.decision != "ALLOWED":
+            return e.stop_reason or StopReason.DENIED
+    return StopReason.DENIED
+
+
+def finalize_status(pack: EvidencePack, order: WorkOrder,
+                    tool_log: tuple[ToolLogEntry, ...]) -> EvidencePack:
+    missing = _missing(order, tool_log)
+    update: dict[str, Any] = {"missing": missing}
+    if missing and pack.status is PackStatus.COMPLETE:
+        update.update(status=PackStatus.PARTIAL, stop_reason=_last_failure(tool_log))
+    return pack.model_copy(update=update)
+
+
+def _empty(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...], status: PackStatus,
+           stop_reason: StopReason, missing: tuple[str, ...]) -> EvidencePack:
+    return EvidencePack(order_id=order.order_id, claims=(), evidence_items=(), assumptions=(),
+                        tool_log=tuple(tool_log), status=status, stop_reason=stop_reason,
+                        missing=missing)
+
+
+def failed_pack(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
+                stop_reason: StopReason) -> EvidencePack:
+    return _empty(order, tool_log, PackStatus.FAILED, stop_reason, tuple(order.required_evidence))
+
+
+def partial_pack(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
+                 stop_reason: StopReason) -> EvidencePack:
+    return _empty(order, tool_log, PackStatus.PARTIAL, stop_reason, _missing(order, tool_log))
