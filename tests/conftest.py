@@ -114,3 +114,17 @@ def blobs(conn):
 @pytest.fixture
 def case_b_txns_raw(bank):
     return bank.query_transactions("ACCT-1001", 30)
+
+
+@pytest.fixture
+def clock():
+    from shield.core.clock import FixedClock
+
+    return FixedClock(datetime(2026, 11, 30, tzinfo=timezone.utc))
+
+
+@pytest.fixture
+def ledger(clock):
+    from shield.core.budget import BudgetLedger
+
+    return BudgetLedger(Budget(calls=100, tokens=100000, seconds=3600), clock)
