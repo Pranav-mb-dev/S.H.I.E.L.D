@@ -357,6 +357,12 @@ class Executor:
         if rec is not None and rec.state is not IdemState.INTENT:
             return self._escalated(pa, "account state disagrees with recorded execution")
         if may_retry and rec is not None:
+            if self._cases.status(pa.case_id) is CaseStatus.ESCALATED:
+                # FR-90: a concurrent escalation stops the executor; the record is left as is.
+                return ExecResult(case_id=pa.case_id, status="ESCALATED",
+                                  stop_reason=StopReason.ESCALATED,
+                                  detail="case escalated; retry suppressed",
+                                  action_hash=pa.action_hash)
             return self._write(pa, approver_id, may_retry=False)
         return self._escalated(pa, unconfirmed)
 
@@ -365,8 +371,16 @@ class Executor:
         rec = self._idem.get(key)
         if rec is None:
             raise KeyError(key)
-        if _IDEM_ORDER[rec.state] < _IDEM_ORDER[state]:
+        if _IDEM_ORDER[rec.state] >= _IDEM_ORDER[state]:
+            return
+        try:
             self._idem.advance(key, state)
+        except ValueError:
+            # The record moved forward between the read and the advance: fine if it is now
+            # at or past `state`, otherwise a real error.
+            now = self._idem.get(key)
+            if now is None or _IDEM_ORDER[now.state] < _IDEM_ORDER[state]:
+                raise
 
     def _read_back(self, pa: PendingAction) -> str | None:
         """The account status, or None when it cannot be read as TRUSTED (state unknown)."""

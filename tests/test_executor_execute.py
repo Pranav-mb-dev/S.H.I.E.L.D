@@ -519,3 +519,61 @@ def test_execute_never_raises_even_if_escalate_fails(ex_pending, approvals, monk
     _approve(approvals, w.h)
     assert w.ex.execute("CASE-B", w.h).status == "ESCALATED"
 
+
+
+# --- fix round 2 ----------------------------------------------------------------------------
+
+
+def test_retry_suppressed_when_case_escalated_concurrently(ex_pending, approvals, cases, idem,
+                                                           bank):  # FR-90
+    w = ex_pending
+    _approve(approvals, w.h)
+    real = w.ex._gw._tools["set_account_status"]
+    n = {"calls": 0}
+
+    def tool(**kw):
+        n["calls"] += 1
+        if n["calls"] == 1:
+            cases.escalate("CASE-B", StopReason.ESCALATED, "escalated elsewhere")
+            raise RuntimeError("transient failure, write not performed")
+        return real(**kw)
+
+    w.ex._gw._tools["set_account_status"] = tool
+    r = w.ex.execute("CASE-B", w.h)
+    assert (r.status, r.stop_reason, r.detail) == ("ESCALATED", StopReason.ESCALATED,
+                                                   "case escalated; retry suppressed")
+    assert n["calls"] == 1 and _bank_status(bank) == "ACTIVE"
+    assert idem.get(_pending_action(cases).idem_key).state is IdemState.INTENT
+    assert cases.status("CASE-B") is CaseStatus.ESCALATED
+
+
+def test_advance_forward_tolerates_concurrent_move(ex_pending, idem, cases, monkeypatch):
+    w = ex_pending
+    pa = _pending_action(cases)
+    idem.claim_intent(pa.idem_key, pa.payload_hash, "CASE-B")
+    real = idem.advance
+    state = {"raised": False}
+
+    def racing_advance(key, target):
+        if not state["raised"]:
+            state["raised"] = True
+            real(key, IdemState.CONFIRMED)  # another call got there first
+            raise ValueError("backward transition CONFIRMED -> EXECUTED")
+        return real(key, target)
+
+    monkeypatch.setattr(idem, "advance", racing_advance)
+    w.ex._advance_forward(pa.idem_key, IdemState.EXECUTED)  # does not raise
+    assert idem.get(pa.idem_key).state is IdemState.CONFIRMED
+
+
+def test_advance_forward_reraises_when_not_moved(ex_pending, idem, cases, monkeypatch):
+    w = ex_pending
+    pa = _pending_action(cases)
+    idem.claim_intent(pa.idem_key, pa.payload_hash, "CASE-B")
+
+    def failing(key, target):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(idem, "advance", failing)
+    with pytest.raises(ValueError):
+        w.ex._advance_forward(pa.idem_key, IdemState.EXECUTED)
