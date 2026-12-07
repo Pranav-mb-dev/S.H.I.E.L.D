@@ -1,0 +1,145 @@
+"""Approval store: hash-bound, single-use, expiring human approvals (FR-77, FR-80)."""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+
+from shield.core.audit_log import AuditLog
+from shield.core.canonical import _iso_z
+from shield.core.clock import Clock
+from shield.core.events import EventType
+from shield.core.models import Approval
+from shield.core.stop_reasons import StopReason
+
+
+class ApprovalError(Exception):
+    def __init__(self, stop_reason: StopReason, detail: str) -> None:
+        super().__init__(f"{stop_reason.value}: {detail}")
+        self.stop_reason = stop_reason
+        self.detail = detail
+
+
+class SelfApprovalError(ApprovalError):
+    def __init__(self, detail: str = "self-approval") -> None:
+        super().__init__(StopReason.DENIED, detail)
+
+
+def init_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS approvals (
+            action_hash TEXT PRIMARY KEY, case_id TEXT NOT NULL,
+            requested_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+            decision TEXT, approver_id TEXT, decided_at TEXT,
+            consumed INTEGER NOT NULL DEFAULT 0
+        );
+        """
+    )
+
+
+_COLS = "action_hash, case_id, requested_at, expires_at, decision, approver_id, decided_at, consumed"
+
+
+class ApprovalStore:
+    def __init__(self, conn: sqlite3.Connection, log: AuditLog, clock: Clock,
+                 policy_hash: str) -> None:
+        self._conn = conn
+        self._log = log
+        self._clock = clock
+        self._ph = policy_hash
+
+    def _row(self, action_hash: str):
+        return self._conn.execute(
+            f"SELECT {_COLS} FROM approvals WHERE action_hash=?", (action_hash,)).fetchone()
+
+    def _deny(self, case_id: str, reason: StopReason, detail: str, action_hash: str,
+              actor: str = "approval-store", self_approval: bool = False) -> ApprovalError:
+        """Log a DENIAL (raises AuditWriteError if that fails) and return the error to raise."""
+        self._log.append(
+            EventType.DENIAL, actor,
+            {"case_id": case_id, "stop_reason": reason.value, "detail": detail,
+             "action_hash": action_hash}, self._ph)
+        return SelfApprovalError(detail) if self_approval else ApprovalError(reason, detail)
+
+    def request(self, case_id: str, action_hash: str, ttl_seconds: int) -> None:
+        if self._row(action_hash) is not None:
+            raise ValueError(f"approval already requested for {action_hash}")
+        now = self._clock.now()
+        expires = now + timedelta(seconds=ttl_seconds)
+        self._log.append(
+            EventType.APPROVAL_REQUESTED, "executor",
+            {"case_id": case_id, "action_hash": action_hash, "ttl_seconds": ttl_seconds},
+            self._ph)
+        try:
+            self._conn.execute(
+                "INSERT INTO approvals (action_hash, case_id, requested_at, expires_at, consumed) "
+                "VALUES (?,?,?,?,0)", (action_hash, case_id, _iso_z(now), _iso_z(expires)))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"approval already requested for {action_hash}") from None
+
+    def pending(self, case_id: str) -> str | None:
+        now = self._clock.now()
+        rows = self._conn.execute(
+            "SELECT action_hash, expires_at FROM approvals WHERE case_id=? AND decision IS NULL "
+            "ORDER BY julianday(requested_at) DESC, rowid DESC", (case_id,)).fetchall()
+        for h, exp in rows:
+            if now < datetime.fromisoformat(exp):
+                return h
+        return None
+
+    def decide(self, case_id: str, action_hash: str, approver_id: str, approve: bool,
+               case_opener: str) -> Approval:
+        if approver_id == case_opener:
+            raise self._deny(case_id, StopReason.DENIED, "self-approval", action_hash,
+                             actor=approver_id, self_approval=True)
+        row = self._row(action_hash)
+        if row is None or row[1] != case_id:
+            raise self._deny(case_id, StopReason.APPROVAL_MISMATCH, "unknown action hash",
+                             action_hash, actor=approver_id)
+        if row[4] is not None:
+            raise self._deny(case_id, StopReason.APPROVAL_MISMATCH, "already decided",
+                             action_hash, actor=approver_id)
+        now = self._clock.now()
+        expires = datetime.fromisoformat(row[3])
+        if now >= expires:
+            raise self._deny(case_id, StopReason.APPROVAL_EXPIRED, "expired", action_hash,
+                             actor=approver_id)
+        decision = "APPROVED" if approve else "REJECTED"
+        # Log before the state change; if the log write fails nothing changes.
+        self._log.append(
+            EventType.APPROVED if approve else EventType.REJECTED, approver_id,
+            {"case_id": case_id, "action_hash": action_hash}, self._ph)
+        cur = self._conn.execute(
+            "UPDATE approvals SET decision=?, approver_id=?, decided_at=? "
+            "WHERE action_hash=? AND decision IS NULL",
+            (decision, approver_id, _iso_z(now), action_hash))
+        if cur.rowcount == 0:
+            raise self._deny(case_id, StopReason.APPROVAL_MISMATCH, "already decided",
+                             action_hash, actor=approver_id)
+        return Approval(action_hash=action_hash, approver_id=approver_id, issued_at=now,
+                        expires_at=expires, consumed=False)
+
+    def consume(self, action_hash: str) -> Approval:
+        now = self._clock.now()
+        # Single conditional UPDATE: atomic under concurrent consumers.
+        cur = self._conn.execute(
+            "UPDATE approvals SET consumed=1 WHERE action_hash=? AND consumed=0 "
+            "AND decision='APPROVED' AND julianday(expires_at) > julianday(?)",
+            (action_hash, _iso_z(now)))
+        row = self._row(action_hash)
+        if cur.rowcount == 1:
+            return Approval(action_hash=action_hash, approver_id=row[5],
+                            issued_at=datetime.fromisoformat(row[6]),
+                            expires_at=datetime.fromisoformat(row[3]), consumed=True)
+        if row is None:
+            raise self._deny("", StopReason.APPROVAL_MISMATCH, "unknown action hash",
+                             action_hash, actor="executor")
+        if row[4] is None:
+            reason, detail = StopReason.APPROVAL_MISMATCH, "not decided"
+        elif row[4] == "REJECTED":
+            reason, detail = StopReason.APPROVAL_REJECTED, "rejected"
+        elif row[7]:
+            reason, detail = StopReason.APPROVAL_MISMATCH, "replay"
+        else:
+            reason, detail = StopReason.APPROVAL_EXPIRED, "expired"
+        raise self._deny(row[1], reason, detail, action_hash, actor="executor")

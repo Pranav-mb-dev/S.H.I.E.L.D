@@ -230,3 +230,10 @@ def spy_tool(gw):
     spy = Spy(gw._tools["query_transactions"])
     gw._tools["query_transactions"] = spy
     return spy
+
+
+@pytest.fixture
+def approvals(conn, log, clock, lp):
+    from shield.core.approval import ApprovalStore
+
+    return ApprovalStore(conn, log, clock, lp.policy_hash)
