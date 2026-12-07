@@ -55,3 +55,18 @@ def test_register_all_or_nothing(order_registry, log, orders, monkeypatch):
     with pytest.raises(RuntimeError):
         order_registry.register("CASE-B", orders, "supervisor")
     assert all(order_registry.lookup(o.order_id) is None for o in orders)
+
+
+def test_lookback_days_first_class(lp, case_b, clock, order_factory):
+    from pydantic import ValidationError
+
+    from shield.core.models import WorkOrder
+
+    for o in build_orders(case_b, PlanChoice(roles=tuple(Role), days=45), lp, clock):
+        assert o.lookback_days == 45
+        assert not any("look-back" in s for s in o.success_criteria)
+    a, b = order_factory(lookback_days=30), order_factory(lookback_days=31)
+    assert a.order_hash != b.order_hash
+    for bad in (0, 91):
+        with pytest.raises(ValidationError):
+            order_factory(lookback_days=bad)

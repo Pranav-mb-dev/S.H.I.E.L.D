@@ -106,6 +106,7 @@ class WorkOrder(_Frozen):
     required_evidence: tuple[str, ...]
     stop_conditions: tuple[str, ...]
     target_account: str
+    lookback_days: int = Field(ge=1, le=90)
     policy_hash: str
     order_hash: str
     issued_at: datetime

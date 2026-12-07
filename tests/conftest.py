@@ -22,6 +22,7 @@ def order_factory():
             required_evidence=("transactions",),
             stop_conditions=("budget",),
             target_account="ACCT-1001",
+            lookback_days=30,
             policy_hash="p" * 64,
             issued_at=issued,
             expires_at=issued + timedelta(seconds=300),
