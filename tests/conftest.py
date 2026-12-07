@@ -59,3 +59,39 @@ def log(conn):
 
     clock = FixedClock(datetime(2026, 1, 1, tzinfo=timezone.utc), step=timedelta(milliseconds=10))
     return AuditLog(conn, BlobStore(conn), clock)
+
+
+@pytest.fixture
+def sleep_rec():
+    from shield.core.clock import RecordingSleep
+
+    return RecordingSleep()
+
+
+@pytest.fixture
+def bank(tmp_path):
+    import sqlite3
+
+    from shield.data.seed import SEED_NOW, seed
+    from shield.tools.bank import BankTools
+
+    seed(tmp_path)
+    c = sqlite3.connect(tmp_path / "bank.db")
+    c.row_factory = sqlite3.Row
+    yield BankTools(c, SEED_NOW)
+    c.close()
+
+
+@pytest.fixture
+def faults():
+    from shield.tools.faults import FaultPlan
+
+    return FaultPlan()
+
+
+@pytest.fixture
+def registry(bank, faults, sleep_rec):
+    from shield.core.clock import SystemClock
+    from shield.tools.faults import build_registry
+
+    return build_registry(bank, faults, SystemClock(), sleep_rec)
