@@ -90,6 +90,17 @@ def test_guard_detects_edit(policy_path):  # FR-03
     assert not g.unchanged()
 
 
+def test_guard_comment_edit_unchanged_value_edit_detected(policy_path):
+    g = PolicyGuard(load_policy(policy_path))
+    assert g.unchanged()
+    _append(policy_path, "\n# comment\n")
+    assert g.unchanged()  # differing bytes, same canonical policy
+    assert g.unchanged()  # cached bytes path
+    _replace(policy_path, "calls: 6", "calls: 60")
+    assert not g.unchanged()
+    assert not g.unchanged()
+
+
 def test_guard_fails_closed(policy_path):
     g = PolicyGuard(load_policy(policy_path))
     policy_path.unlink()

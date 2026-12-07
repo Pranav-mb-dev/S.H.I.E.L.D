@@ -9,7 +9,7 @@ from typing import Literal
 import yaml
 from pydantic import ValidationError
 
-from shield.core.canonical import sha256_hex
+from shield.core.canonical import sha256_bytes, sha256_hex
 from shield.core.models import Budget, Role, Tier, Trust, _Frozen
 
 REQUIRED_TOOLS = {
@@ -148,10 +148,19 @@ def load_policy(path: Path | None = None) -> LoadedPolicy:
 class PolicyGuard:
     def __init__(self, lp: LoadedPolicy) -> None:
         self._lp = lp
+        # sha256 of the raw bytes last verified equal to the loaded policy.
+        # None until the first successful full check (fail safe).
+        self._ok_bytes_hash: str | None = None
 
     def unchanged(self) -> bool:
         try:
+            bh = sha256_bytes(Path(self._lp.path).read_bytes())
+            if bh == self._ok_bytes_hash:
+                return True  # identical bytes -> identical policy
             _, h = _parse(self._lp.path)
-            return h == self._lp.policy_hash
+            if h == self._lp.policy_hash:
+                self._ok_bytes_hash = bh
+                return True
+            return False
         except Exception:
             return False

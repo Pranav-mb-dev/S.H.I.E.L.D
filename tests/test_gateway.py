@@ -414,8 +414,17 @@ def test_gateway_has_no_tool_names():
 
 def test_gateway_overhead_measured(gw, ta):  # NFR-04
     gw._tools["query_transactions"] = lambda **kw: {"transactions": []}
+
+    def fresh_budget():  # per-order budget (6 calls) < sample size; untimed reset
+        gw._ledgers.pop("CASE-B", None)
+        gw.open_case_budget("CASE-B").open_account(ta.order.order_id, ta.order.budget)
+
+    for _ in range(5):  # warm-up
+        fresh_budget()
+        ta.call("query_transactions", TXN)
     samples = []
-    for _ in range(6):
+    for _ in range(50):
+        fresh_budget()
         t0 = time.perf_counter()
         ta.call("query_transactions", TXN)
         samples.append(time.perf_counter() - t0)
