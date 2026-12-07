@@ -103,9 +103,17 @@ def default_policy_path() -> Path:
 
 def _parse(path: Path) -> tuple[Policy, str]:
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        data = Path(path).read_bytes()
     except OSError as e:
         raise PolicyError(f"cannot read policy file {path}: {e}") from e
+    return _parse_bytes(data, path)
+
+
+def _parse_bytes(data: bytes, path: Path) -> tuple[Policy, str]:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise PolicyError(f"policy {path} is not valid UTF-8: {e}") from e
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as e:
@@ -154,10 +162,11 @@ class PolicyGuard:
 
     def unchanged(self) -> bool:
         try:
-            bh = sha256_bytes(Path(self._lp.path).read_bytes())
+            data = Path(self._lp.path).read_bytes()  # single read: hash and parse this buffer
+            bh = sha256_bytes(data)
             if bh == self._ok_bytes_hash:
                 return True  # identical bytes -> identical policy
-            _, h = _parse(self._lp.path)
+            _, h = _parse_bytes(data, self._lp.path)
             if h == self._lp.policy_hash:
                 self._ok_bytes_hash = bh
                 return True

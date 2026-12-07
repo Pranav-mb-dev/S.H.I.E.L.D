@@ -101,6 +101,19 @@ def test_guard_comment_edit_unchanged_value_edit_detected(policy_path):
     assert not g.unchanged()
 
 
+def test_guard_edit_restore_reapply(policy_path):
+    orig = policy_path.read_bytes()
+    g = PolicyGuard(load_policy(policy_path))
+    assert g.unchanged()
+    _replace(policy_path, "calls: 6", "calls: 60")
+    edited = policy_path.read_bytes()
+    assert g.unchanged() is False
+    policy_path.write_bytes(orig)
+    assert g.unchanged() is True
+    policy_path.write_bytes(edited)
+    assert g.unchanged() is False
+
+
 def test_guard_fails_closed(policy_path):
     g = PolicyGuard(load_policy(policy_path))
     policy_path.unlink()
