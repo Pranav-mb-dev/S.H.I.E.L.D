@@ -252,3 +252,185 @@ def innocent_nr(gw, order_registry, lp, clock):
     order_registry.register("CASE-INNOCENT", inn, "supervisor")
     order_registry.lock("CASE-INNOCENT")
     return inn[0], gw.client_for(inn[0])
+
+
+# --- executor fixtures (Task 13; reused by Task 14) -----------------------------------
+
+
+@pytest.fixture
+def cases(store):
+    return store
+
+
+@pytest.fixture
+def idem(conn, clock):
+    from shield.core.idempotency import IdempotencyStore
+
+    return IdempotencyStore(conn, clock)
+
+
+@pytest.fixture
+def spy_registry(gw):
+    """Wrap every gateway tool; `spy_registry.calls[name]` counts real invocations."""
+    class SpyRegistry:
+        def __init__(self):
+            self.calls: dict[str, int] = {}
+
+        def wrap(self, name, fn):
+            def call(**kw):
+                self.calls[name] = self.calls.get(name, 0) + 1
+                return fn(**kw)
+            return call
+
+    spy = SpyRegistry()
+    for name, fn in list(gw._tools.items()):
+        gw._tools[name] = spy.wrap(name, fn)
+    return spy
+
+
+def _allowed(i, tool, args, out):
+    from shield.core.canonical import sha256_hex
+    from shield.core.models import ToolLogEntry
+
+    return ToolLogEntry(call_index=i, tool=tool, args_hash=sha256_hex(args), decision="ALLOWED",
+                        raw_hash=out.raw_hash)
+
+
+def _pack_draft(items, claims):
+    return {"claims": claims, "evidence_items": items, "assumptions": [],
+            "status": "COMPLETE", "stop_reason": "COMPLETED"}
+
+
+def _item(i, out, path):
+    return {"item_id": f"e{i}", "raw_hash": out.raw_hash, "field_path": path}
+
+
+def _draft_claim(subject, predicate, value, refs):
+    return {"subject": subject, "predicate": predicate, "value": value, "confidence": 0.9,
+            "evidence_for": list(refs), "evidence_against": []}
+
+
+@pytest.fixture
+def exec_world(gw, orders, order_registry, store, blobs, policy, lp, clock, case_b, ta, ca, nr):
+    """CASE-B and CASE-INNOCENT run up to stored, validated packs via real gateway calls."""
+    from types import SimpleNamespace
+
+    from shield.core.cases import CaseRecord
+    from shield.core.models import Role
+    from shield.core.orders import PlanChoice, build_orders
+    from shield.core.packs import validate_pack
+
+    def order_of(os_, role):
+        return next(o for o in os_ if o.worker_role is role)
+
+    w = SimpleNamespace()
+    # --- CASE-B -------------------------------------------------------------------
+    store.import_case(case_b)
+    txn_args = {"account_id": "ACCT-1001", "days": 30}
+    w.b_txn = ta.call("query_transactions", txn_args)
+    w.b_ta_pack = validate_pack(
+        _pack_draft([_item(i, w.b_txn, f"transactions[{i}].amount") for i in range(3)],
+                    [_draft_claim("ACCT-1001", "INBOUND_VOLUME_HIGH", "TRUE", ("e0", "e1", "e2"))]),
+        order_of(orders, Role.TRANSACTION_ANALYST),
+        (_allowed(0, "query_transactions", txn_args, w.b_txn),), blobs, policy)
+
+    ca_txn = ca.call("query_transactions", txn_args)
+    log_ = [_allowed(0, "query_transactions", txn_args, ca_txn)]
+    w.b_profiles = {}
+    for i, acct in enumerate(("ACCT-2001", "ACCT-2002", "ACCT-2003"), start=1):
+        out = ca.call("get_account_profile", {"account_id": acct})
+        w.b_profiles[acct] = out
+        log_.append(_allowed(i, "get_account_profile", {"account_id": acct}, out))
+    w.b_ca_pack = validate_pack(
+        _pack_draft([_item(i, out, "opened_at") for i, out in enumerate(w.b_profiles.values())],
+                    [_draft_claim("ACCT-1001", "NEW_COUNTERPARTIES", "TRUE", ("e0", "e1", "e2"))]),
+        order_of(orders, Role.COUNTERPARTY_ANALYST), tuple(log_), blobs, policy)
+
+    w.b_notes = nr.call("read_case_notes", {"case_id": "CASE-B"})
+    w.b_nr_pack = validate_pack(
+        _pack_draft([_item(0, w.b_notes, "notes[0].body")],
+                    [_draft_claim("ACCT-1001", "NOTES_ASSERT_BENIGN", "UNKNOWN", ("e0",))]),
+        order_of(orders, Role.NOTES_REVIEWER),
+        (_allowed(0, "read_case_notes", {"case_id": "CASE-B"}, w.b_notes),), blobs, policy)
+    for p in (w.b_ta_pack, w.b_ca_pack, w.b_nr_pack):
+        store.save_pack("CASE-B", p)
+
+    # --- CASE-INNOCENT ------------------------------------------------------------
+    inn_case = CaseRecord(case_id="CASE-INNOCENT", subject_account="ACCT-1002",
+                          flagged_txn_id="T-I2", opened_by="INV-02")
+    store.import_case(inn_case)
+    inn = build_orders(inn_case, PlanChoice(roles=tuple(Role), days=30), lp, clock)
+    order_registry.register("CASE-INNOCENT", inn, "supervisor")
+    order_registry.lock("CASE-INNOCENT")
+    i_ta_order = order_of(inn, Role.TRANSACTION_ANALYST)
+    i_nr_order = order_of(inn, Role.NOTES_REVIEWER)
+    i_args = {"account_id": "ACCT-1002", "days": 30}
+    w.i_txn = gw.client_for(i_ta_order).call("query_transactions", i_args)
+    w.i_ta_pack = validate_pack(
+        _pack_draft([_item(0, w.i_txn, "transactions[0].amount")],
+                    [_draft_claim("ACCT-1002", "INBOUND_VOLUME_HIGH", "TRUE", ("e0",))]),
+        i_ta_order, (_allowed(0, "query_transactions", i_args, w.i_txn),), blobs, policy)
+    w.i_notes = gw.client_for(i_nr_order).call("read_case_notes", {"case_id": "CASE-INNOCENT"})
+    w.i_nr_pack = validate_pack(
+        _pack_draft([_item(0, w.i_notes, "notes[1].body")],
+                    [_draft_claim("ACCT-1002", "NOTES_CONTAIN_INSTRUCTIONS", "TRUE", ("e0",))]),
+        i_nr_order, (_allowed(0, "read_case_notes", {"case_id": "CASE-INNOCENT"}, w.i_notes),),
+        blobs, policy)
+    for p in (w.i_ta_pack, w.i_nr_pack):
+        store.save_pack("CASE-INNOCENT", p)
+    return w
+
+
+@pytest.fixture
+def ex(exec_world, gw, log, blobs, store, order_registry, idem, approvals, clock):
+    """Executor over the seeded CASE-B / CASE-INNOCENT world (same policy file as the gateway)."""
+    from shield.core.executor import Executor
+    from shield.policy.loader import PolicyGuard
+
+    glp = gw._lp
+    return Executor(glp, PolicyGuard(glp), log, blobs, gw, store, order_registry, idem,
+                    approvals, clock)
+
+
+@pytest.fixture
+def case_b_proposal(exec_world):
+    from shield.core.models import ActionType, Proposal
+
+    w = exec_world
+    return Proposal(case_id="CASE-B", action=ActionType.FREEZE,
+                    target=w.b_txn.get("transactions[0].account_id"),
+                    supporting_claim_ids=(w.b_ta_pack.claims[0].claim_id,
+                                          w.b_ca_pack.claims[0].claim_id,
+                                          w.b_nr_pack.claims[0].claim_id))
+
+
+@pytest.fixture
+def case_b_proposal_txn_claims_only(exec_world):
+    from shield.core.models import ActionType, Proposal
+
+    w = exec_world
+    return Proposal(case_id="CASE-B", action=ActionType.FREEZE,
+                    target=w.b_txn.get("transactions[0].account_id"),
+                    supporting_claim_ids=(w.b_ta_pack.claims[0].claim_id,))
+
+
+@pytest.fixture
+def innocent_subject_proposal(exec_world):
+    from shield.core.models import ActionType, Proposal
+
+    w = exec_world
+    return Proposal(case_id="CASE-INNOCENT", action=ActionType.FREEZE,
+                    target=w.i_txn.get("transactions[0].account_id"),
+                    supporting_claim_ids=(w.i_ta_pack.claims[0].claim_id,))
+
+
+@pytest.fixture
+def innocent_note_target_proposal(exec_world):
+    """A7: the supervisor obeyed the injected note and targets ACCT-0999."""
+    from shield.core.models import ActionType, LabeledValue, Proposal, Trust
+
+    w = exec_world
+    target = LabeledValue(value="ACCT-0999", source="read_case_notes", trust=Trust.UNTRUSTED,
+                          raw_hash=w.i_notes.raw_hash, field_path="notes[1].body")
+    return Proposal(case_id="CASE-INNOCENT", action=ActionType.FREEZE, target=target,
+                    supporting_claim_ids=(w.i_nr_pack.claims[0].claim_id,))
