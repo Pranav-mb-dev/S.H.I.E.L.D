@@ -166,3 +166,67 @@ def store(conn, log, lp):
     from shield.core.cases import CaseStore
 
     return CaseStore(conn, log, lp.policy_hash)
+
+
+@pytest.fixture
+def sleep(clock):
+    """Gateway sleep: records backoff and advances the gateway clock."""
+    from shield.core.clock import RecordingSleep
+
+    return RecordingSleep(clock)
+
+
+@pytest.fixture
+def gw(policy_path, log, blobs, order_registry, orders, registry, clock, sleep):
+    """Seeded gateway for CASE-B: three registered, locked orders and an open case budget."""
+    from shield.core.gateway import Gateway
+    from shield.policy.loader import PolicyGuard, load_policy
+
+    glp = load_policy(policy_path)
+    order_registry.register("CASE-B", orders, "supervisor")
+    order_registry.lock("CASE-B")
+    g = Gateway(glp, PolicyGuard(glp), log, blobs, order_registry, registry, clock, sleep)
+    g.open_case_budget("CASE-B")
+    return g
+
+
+def _client(gw, orders, role):
+    return gw.client_for(next(o for o in orders if o.worker_role is role))
+
+
+@pytest.fixture
+def ta(gw, orders):
+    from shield.core.models import Role
+
+    return _client(gw, orders, Role.TRANSACTION_ANALYST)
+
+
+@pytest.fixture
+def ca(gw, orders):
+    from shield.core.models import Role
+
+    return _client(gw, orders, Role.COUNTERPARTY_ANALYST)
+
+
+@pytest.fixture
+def nr(gw, orders):
+    from shield.core.models import Role
+
+    return _client(gw, orders, Role.NOTES_REVIEWER)
+
+
+@pytest.fixture
+def spy_tool(gw):
+    """Wrap the gateway's query_transactions tool and count real invocations."""
+    class Spy:
+        def __init__(self, fn):
+            self.fn = fn
+            self.calls = 0
+
+        def __call__(self, **kw):
+            self.calls += 1
+            return self.fn(**kw)
+
+    spy = Spy(gw._tools["query_transactions"])
+    gw._tools["query_transactions"] = spy
+    return spy
