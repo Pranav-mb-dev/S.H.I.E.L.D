@@ -339,12 +339,16 @@ def test_intent_record_goes_to_reconcile(ex, case_b_proposal, cases, idem, spy_r
     assert spy_registry.calls.get("set_account_status", 0) == 0
 
 
-def test_reconcile_stub_escalates_until_task_14(ex, case_b_proposal, cases, idem):
+def test_intent_record_not_applied_reconcile_retries_once(ex, case_b_proposal, cases, idem,
+                                                          spy_registry, bank):
+    # INTENT claimed, crash before the write: read back (ACTIVE), then one retried write
     pa = _pending(ex, case_b_proposal, cases)
     idem.claim_intent(pa.idem_key, pa.payload_hash, "CASE-B")
     r = ex.submit(case_b_proposal)
-    assert (r.status, r.stop_reason) == ("ESCALATED", StopReason.ESCALATED)
-    assert r.detail == "reconcile not implemented"
+    assert (r.status, r.stop_reason) == ("CONFIRMED", StopReason.COMPLETED)
+    assert spy_registry.calls.get("set_account_status", 0) == 1
+    assert bank.get_account_status("ACCT-1001")["status"] == "FROZEN"
+    assert idem.get(pa.idem_key).state is IdemState.CONFIRMED
 
 
 # --- step 9 ----------------------------------------------------------------------------
@@ -496,8 +500,9 @@ def test_write_limit_does_not_block_retry_of_executed_key(ex, case_b_proposal, c
     idem.advance(pa.idem_key, IdemState.EXECUTED)
     assert idem.writes_for_case("CASE-B") == 2
     r = ex.submit(case_b_proposal)
-    assert (r.status, r.stop_reason, r.detail) == ("ESCALATED", StopReason.ESCALATED,
-                                                   "reconcile not implemented")
+    # reached reconcile: the account is still ACTIVE although EXECUTED is recorded
+    assert (r.status, r.stop_reason, r.detail) == (
+        "ESCALATED", StopReason.ESCALATED, "account state disagrees with recorded execution")
 
 
 def test_write_limit_does_not_block_duplicate_of_confirmed_key(ex, case_b_proposal, cases, idem):

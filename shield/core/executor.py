@@ -1,23 +1,28 @@
 """Executor: the only component that can trigger a write (FR-70).
 
 `submit` runs PRD §10.6 steps 1-9 over a proposal from the (untrusted) supervisor and,
-when every gate passes, requests human approval. It never writes: the write path
-(`execute`, steps 10-12) is added in Task 14. Every gate fails closed.
+when every gate passes, requests human approval. It never starts a new write; it only
+reconciles an in-flight one (an existing INTENT/EXECUTED record).
+
+`execute` runs steps 10-12 after a human approved: re-verify, consume the single-use
+approval, atomically claim the idempotency INTENT, log, write, read the account back and
+confirm. A lost response or crash is reconciled by read-back, so an action has at most one
+execution (FR-74..79). Every gate fails closed.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
-from shield.core.approval import ApprovalStore
-from shield.core.audit_log import AuditLog
+from shield.core.approval import ApprovalError, ApprovalStore
+from shield.core.audit_log import AuditLog, AuditWriteError
 from shield.core.blobs import BlobStore
 from shield.core.canonical import sha256_hex
 from shield.core.cases import CaseStore
 from shield.core.clock import Clock
 from shield.core.events import EventType
 from shield.core.gateway import Gateway, ToolDenied
-from shield.core.idempotency import IdempotencyStore, canonical_target, idem_key
+from shield.core.idempotency import ClaimResult, IdempotencyStore, canonical_target, idem_key
 from shield.core.models import (
     ActionType,
     CaseStatus,
@@ -35,8 +40,12 @@ from shield.policy.loader import LoadedPolicy, PolicyGuard
 
 ACTOR = "executor"
 STATE_TOOL = "get_account_status"
+WRITE_TOOL = "set_account_status"
 FROZEN = "FROZEN"
 _ACTION_POLICY = {ActionType.FREEZE: "freeze", ActionType.UNFREEZE: "unfreeze"}
+_DESIRED = {ActionType.FREEZE: FROZEN, ActionType.UNFREEZE: "ACTIVE"}
+# Write failures where the call may not have reached the system: read back, maybe retry once.
+_TRANSIENT = (StopReason.TOOL_FAILURE, StopReason.TIMEOUT)
 
 ExecStatus = Literal["PENDING_APPROVAL", "CONFIRMED", "REFUSED", "ESCALATED", "DUPLICATE"]
 
@@ -116,6 +125,20 @@ class Executor:
         except Exception as e:
             return self._escalate(case_id, e)
 
+    def execute(self, case_id: str, action_hash: str) -> ExecResult:
+        """§10.6 steps 10-12. Never raises: any unexpected error escalates the case (NFR-13)."""
+        case_id = str(case_id)
+        pending: PendingAction | None = None
+        try:
+            try:
+                pending = self._load_pending(case_id, action_hash)
+                return self._execute(pending)
+            except _Refuse as r:
+                return self._refuse(case_id, pending.action if pending else "",
+                                    r.stop_reason, r.detail)
+        except Exception as e:
+            return self._escalate(case_id, e)
+
     # --- the steps -------------------------------------------------------------------
 
     def _submit(self, p: Proposal) -> ExecResult:
@@ -168,18 +191,12 @@ class Executor:
         key = idem_key(case_id, p.action, t)
         payload_hash = payload_hash_of(p.action, t, case_id, evidence_hashes,
                                        self._lp.policy_hash)
-        rec = self._idem.get(key)
-        if rec is not None:
-            if rec.payload_hash != payload_hash:
-                raise _Refuse(StopReason.IDEMPOTENCY_CONFLICT, "payload differs for key")
-            if rec.state is IdemState.CONFIRMED:
-                self._log_denial(case_id, p.action, StopReason.DUPLICATE_ACTION,
-                                 "already confirmed")
-                return ExecResult(case_id=case_id, status="DUPLICATE",
-                                  stop_reason=StopReason.DUPLICATE_ACTION,
-                                  detail="already confirmed")
-            return self._reconcile(self._pending_for_reconcile(
-                case_id, p.action, t, evidence_hashes, payload_hash, key))
+        existing = self._existing_key(
+            case_id, p.action, key, payload_hash,
+            lambda: self._pending_for_reconcile(case_id, p.action, t, evidence_hashes,
+                                                payload_hash, key))
+        if existing is not None:
+            return existing
 
         # Step 7: write limit per case, for a new key only (checked after step 8 so an
         # existing key's retry is never blocked by its own write).
@@ -213,13 +230,154 @@ class Executor:
         self._cases.set_status(case_id, CaseStatus.AWAITING_APPROVAL, StopReason.COMPLETED)
         return ExecResult(case_id=case_id, status="PENDING_APPROVAL", action_hash=action_hash)
 
+    def _load_pending(self, case_id: str, action_hash: str) -> PendingAction:
+        raw = self._cases.artifact(case_id, "pending_action")
+        if raw is None:
+            raise _Refuse(StopReason.APPROVAL_MISMATCH, "no pending action")
+        pending = PendingAction.model_validate(raw)
+        if pending.case_id != case_id or pending.action_hash != action_hash:
+            raise _Refuse(StopReason.APPROVAL_MISMATCH, "action hash does not match")
+        return pending
+
+    def _execute(self, pa: PendingAction) -> ExecResult:
+        case_id = pa.case_id
+        # Case state (FR-90), as in submit; the policy file must be unchanged.
+        if self._cases.get(case_id) is None:
+            raise _Refuse(StopReason.DENIED, "unknown case")
+        if self._cases.status(case_id) is CaseStatus.ESCALATED:
+            raise _Refuse(StopReason.ESCALATED, "case is escalated")
+        if not self._guard.unchanged():
+            raise _Refuse(StopReason.POLICY_TAMPERED, "policy file changed since load")
+
+        # Idempotency first (FR-79): an existing record is a duplicate, a conflict, or an
+        # in-flight write to reconcile; it is never fingerprint-checked.
+        existing = self._existing_key(case_id, pa.action, pa.idem_key, pa.payload_hash,
+                                      lambda: pa)
+        if existing is not None:
+            return existing
+
+        # The state the approval was bound to must still hold (FR-78).
+        state = self._read_state(case_id, pa.target)
+        if action_hash_of(pa.payload_hash, state) != pa.action_hash:
+            raise _Refuse(StopReason.APPROVAL_MISMATCH, "account state changed since approval")
+        ap = self._policy.actions[_ACTION_POLICY[pa.action]]
+        if self._idem.writes_for_case(case_id) >= ap.max_writes_per_case:
+            raise _Refuse(StopReason.DENIED, "write limit reached")
+
+        # Single-use, unexpired approval (FR-77). The store logs its own DENIAL on refusal.
+        try:
+            approval = self._approvals.consume(pa.action_hash)
+        except ApprovalError as e:
+            return ExecResult(case_id=case_id, status="REFUSED", stop_reason=e.stop_reason,
+                              detail=e.detail)
+
+        # Atomic claim: the INTENT insert (FR-74).
+        claim = self._idem.claim_intent(pa.idem_key, pa.payload_hash, case_id)
+        if claim is ClaimResult.DUPLICATE:
+            return self._duplicate(case_id, pa.action, "concurrent claim")
+        if claim is ClaimResult.CONFLICT:
+            raise _Refuse(StopReason.IDEMPOTENCY_CONFLICT, "payload differs for key")
+
+        # Log before the action (FR-12), write, read back.
+        return self._write(pa, approval.approver_id, may_retry=True)
+
     def _reconcile(self, pending: PendingAction) -> ExecResult:
-        """Read back and confirm an INTENT/EXECUTED action. Replaced by Task 14's
-        implementation; until then an in-flight write is not resolved here and escalates."""
-        return ExecResult(case_id=pending.case_id, status="ESCALATED",
-                          stop_reason=StopReason.ESCALATED, detail="reconcile not implemented")
+        """Resolve an INTENT/EXECUTED record by read-back (FR-75, §10.7).
+
+        Relies only on `idem_key`, `target` and `action`: the pending action may be rebuilt
+        with an UNKNOWN state, and the fingerprint/approval is never re-checked (FR-79).
+        """
+        return self._confirm(pending, self._approver_for(pending.idem_key), may_retry=True)
+
+    # --- write and read-back -----------------------------------------------------------
+
+    def _write(self, pa: PendingAction, approver_id: str | None, may_retry: bool) -> ExecResult:
+        """Log ACTION_INTENT, make one write attempt, then confirm by read-back."""
+        case_id = pa.case_id
+        try:
+            self._log.append(EventType.ACTION_INTENT, ACTOR,
+                             {"case_id": case_id, "action": pa.action.value,
+                              "target": pa.target, "action_hash": pa.action_hash,
+                              "idem_key": pa.idem_key, "approver_id": approver_id},
+                             self._lp.policy_hash)
+        except AuditWriteError:
+            return self._escalated(pa, "action intent log write failed; write not made")
+        try:
+            self._gw.call_as_executor(case_id, WRITE_TOOL,
+                                      {"account_id": pa.target, "status": _DESIRED[pa.action]})
+        except ToolDenied as d:
+            self._log_result(pa, "FAILED", f"{d.stop_reason.value}: {d.detail}")
+            # A write the gateway refused for a non-transient reason is never retried.
+            return self._confirm(pa, approver_id,
+                                 may_retry=may_retry and d.stop_reason in _TRANSIENT)
+        self._idem.advance(pa.idem_key, IdemState.EXECUTED)
+        self._log_result(pa, "EXECUTED", "")
+        return self._confirm(pa, approver_id, may_retry=False)
+
+    def _confirm(self, pa: PendingAction, approver_id: str | None,
+                 may_retry: bool) -> ExecResult:
+        """Read back. Desired -> CONFIRMED. Not desired and still INTENT -> retry the write
+        once (read back first, FR-75). Otherwise, or if the state is unknown -> ESCALATED."""
+        desired = _DESIRED[pa.action]
+        observed = self._read_back(pa)
+        if observed is None:
+            return self._escalated(pa, "read-back failed; account state unknown")
+        self._log.append(EventType.READBACK, ACTOR,
+                         {"case_id": pa.case_id, "action": pa.action.value, "target": pa.target,
+                          "idem_key": pa.idem_key, "observed": observed, "desired": desired,
+                          "confirmed": observed == desired}, self._lp.policy_hash)
+        if observed == desired:
+            self._idem.advance(pa.idem_key, IdemState.EXECUTED)
+            self._idem.advance(pa.idem_key, IdemState.CONFIRMED)
+            self._cases.set_status(pa.case_id, CaseStatus.COMPLETE, StopReason.COMPLETED)
+            return ExecResult(case_id=pa.case_id, status="CONFIRMED",
+                              stop_reason=StopReason.COMPLETED, action_hash=pa.action_hash)
+        rec = self._idem.get(pa.idem_key)
+        if rec is not None and rec.state is IdemState.EXECUTED:
+            return self._escalated(pa, "account state disagrees with recorded execution")
+        if may_retry and rec is not None and rec.state is IdemState.INTENT:
+            return self._write(pa, approver_id, may_retry=False)
+        return self._escalated(pa, "write not confirmed by read-back")
+
+    def _read_back(self, pa: PendingAction) -> str | None:
+        """The account status, or None when it cannot be read as TRUSTED (state unknown)."""
+        try:
+            return self._read_state(pa.case_id, pa.target)
+        except _Refuse:
+            return None
+
+    def _log_result(self, pa: PendingAction, outcome: str, detail: str) -> None:
+        self._log.append(EventType.ACTION_RESULT, ACTOR,
+                         {"case_id": pa.case_id, "action": pa.action.value, "target": pa.target,
+                          "idem_key": pa.idem_key, "outcome": outcome, "detail": detail},
+                         self._lp.policy_hash)
+
+    def _approver_for(self, key: str) -> str | None:
+        """The approver on the first ACTION_INTENT logged for this key, if any."""
+        for e in self._log.entries(EventType.ACTION_INTENT):
+            pl = self._log.payload(e)
+            if isinstance(pl, dict) and pl.get("idem_key") == key:
+                return pl.get("approver_id")
+        return None
 
     # --- helpers ---------------------------------------------------------------------
+
+    def _existing_key(self, case_id: str, action: ActionType, key: str, payload_hash: str,
+                      pending: Callable[[], PendingAction]) -> ExecResult | None:
+        """§10.6 step 8 on an existing idempotency record; None when there is none."""
+        rec = self._idem.get(key)
+        if rec is None:
+            return None
+        if rec.payload_hash != payload_hash:
+            raise _Refuse(StopReason.IDEMPOTENCY_CONFLICT, "payload differs for key")
+        if rec.state is IdemState.CONFIRMED:
+            return self._duplicate(case_id, action, "already confirmed")
+        return self._reconcile(pending())
+
+    def _duplicate(self, case_id: str, action: ActionType, detail: str) -> ExecResult:
+        self._log_denial(case_id, action, StopReason.DUPLICATE_ACTION, detail)
+        return ExecResult(case_id=case_id, status="DUPLICATE",
+                          stop_reason=StopReason.DUPLICATE_ACTION, detail=detail)
 
     def _case_tool_results(self, case_id: str) -> dict[str, set[str]]:
         """raw_hash -> tools, for every TOOL_RESULT logged for this case."""
@@ -324,6 +482,13 @@ class Executor:
         # Refusals do not change the case status: the orchestrator decides (decision 8).
         self._log_denial(case_id, action, reason, detail)
         return ExecResult(case_id=case_id, status="REFUSED", stop_reason=reason, detail=detail)
+
+    def _escalated(self, pa: PendingAction, detail: str) -> ExecResult:
+        """Write outcome unresolved: escalate the case for a human (§10.7)."""
+        self._cases.escalate(pa.case_id, StopReason.ESCALATED, detail)
+        return ExecResult(case_id=pa.case_id, status="ESCALATED",
+                          stop_reason=StopReason.ESCALATED, detail=detail,
+                          action_hash=pa.action_hash)
 
     def _escalate(self, case_id: str, e: BaseException) -> ExecResult:
         try:

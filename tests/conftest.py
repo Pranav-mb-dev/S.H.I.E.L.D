@@ -434,3 +434,28 @@ def innocent_note_target_proposal(exec_world):
                           raw_hash=w.i_notes.raw_hash, field_path="notes[1].body")
     return Proposal(case_id="CASE-INNOCENT", action=ActionType.FREEZE, target=target,
                     supporting_claim_ids=(w.i_nr_pack.claims[0].claim_id,))
+
+
+# --- executor execute fixtures (Task 14) ----------------------------------------------
+
+
+@pytest.fixture
+def ex_pending(ex, case_b_proposal, spy_registry):
+    """CASE-B FREEZE submitted and PENDING_APPROVAL; `h` is its action hash.
+
+    Depends on `spy_registry` so every later tool call (including the write) is counted.
+    """
+    from types import SimpleNamespace
+
+    r = ex.submit(case_b_proposal)
+    assert r.status == "PENDING_APPROVAL", r
+    return SimpleNamespace(ex=ex, h=r.action_hash, proposal=case_b_proposal, spy=spy_registry)
+
+
+@pytest.fixture
+def ex_after_freeze(ex_pending, approvals):
+    """CASE-B FREEZE approved, executed and CONFIRMED (ACCT-1001 is FROZEN)."""
+    approvals.decide("CASE-B", ex_pending.h, "APR-01", True, "analyst")
+    r = ex_pending.ex.execute("CASE-B", ex_pending.h)
+    assert r.status == "CONFIRMED", r
+    return ex_pending
