@@ -481,3 +481,83 @@ def test_parse_proposal_schema_errors(raw):
 def test_parse_proposal_with_summary_rejects_non_string_summary():
     with pytest.raises(ValueError):
         parse_proposal_with_summary({**RAW, "summary": {"x": 1}}, "CASE-B")
+
+
+# --- fix round 1 -----------------------------------------------------------------------
+
+
+def test_write_limit_does_not_block_retry_of_executed_key(ex, case_b_proposal, cases, idem):
+    # limit reached, and one of the two writes is this proposal's own key (lost response):
+    # the retry must go to reconcile, not DENIED
+    pa = _pending(ex, case_b_proposal, cases)
+    idem.claim_intent("other", "p" * 64, "CASE-B")
+    idem.advance("other", IdemState.CONFIRMED)
+    idem.claim_intent(pa.idem_key, pa.payload_hash, "CASE-B")
+    idem.advance(pa.idem_key, IdemState.EXECUTED)
+    assert idem.writes_for_case("CASE-B") == 2
+    r = ex.submit(case_b_proposal)
+    assert (r.status, r.stop_reason, r.detail) == ("ESCALATED", StopReason.ESCALATED,
+                                                   "reconcile not implemented")
+
+
+def test_write_limit_does_not_block_duplicate_of_confirmed_key(ex, case_b_proposal, cases, idem):
+    pa = _pending(ex, case_b_proposal, cases)
+    idem.claim_intent("other", "p" * 64, "CASE-B")
+    idem.advance("other", IdemState.CONFIRMED)
+    idem.claim_intent(pa.idem_key, pa.payload_hash, "CASE-B")
+    idem.advance(pa.idem_key, IdemState.CONFIRMED)
+    r = ex.submit(case_b_proposal)
+    assert (r.status, r.stop_reason) == ("DUPLICATE", StopReason.DUPLICATE_ACTION)
+
+
+def test_write_limit_still_denies_a_new_key(ex, case_b_proposal, cases, idem, bank):
+    # two writes done for CASE-B under other keys; a NEW write (UNFREEZE key) is refused
+    bank.set_account_status("ACCT-1001", "FROZEN")
+    for k in ("k0", "k1"):
+        idem.claim_intent(k, "p" * 64, "CASE-B")
+        idem.advance(k, IdemState.CONFIRMED)
+    p = case_b_proposal.model_copy(update={"action": ActionType.UNFREEZE})
+    _refused(ex.submit(p), StopReason.DENIED, "write limit reached")
+
+
+def test_freeze_without_claims_refused(ex, case_b_proposal):
+    p = case_b_proposal.model_copy(update={"supporting_claim_ids": ()})
+    _refused(ex.submit(p), StopReason.EVIDENCE_UNVERIFIED, "no verified evidence")
+
+
+def test_freeze_with_only_untrusted_claims_refused(ex, case_b_proposal, exec_world):
+    p = case_b_proposal.model_copy(
+        update={"supporting_claim_ids": (exec_world.b_nr_pack.claims[0].claim_id,)})
+    _refused(ex.submit(p), StopReason.EVIDENCE_UNVERIFIED, "no verified evidence")
+
+
+def test_unfreeze_without_claims_allowed(ex, innocent_subject_proposal, bank):
+    bank.set_account_status("ACCT-1002", "FROZEN")
+    p = innocent_subject_proposal.model_copy(
+        update={"action": ActionType.UNFREEZE, "supporting_claim_ids": ()})
+    assert ex.submit(p).status == "PENDING_APPROVAL"
+
+
+def test_resubmit_after_rejection_refused(ex, case_b_proposal, approvals, log, cases):
+    h = ex.submit(case_b_proposal).action_hash
+    approvals.decide("CASE-B", h, "SUP-1", False, "INV-01")
+    r = ex.submit(case_b_proposal)
+    _refused(r, StopReason.APPROVAL_REJECTED)
+    assert len(log.entries(EventType.PROPOSAL)) == 1
+    assert len(log.entries(EventType.APPROVAL_REQUESTED)) == 1
+    assert cases.status("CASE-B") is CaseStatus.AWAITING_APPROVAL  # not escalated by submit
+
+
+def test_resubmit_after_expiry_refused(ex, case_b_proposal, clock, log):
+    ex.submit(case_b_proposal)
+    clock.advance(601)
+    _refused(ex.submit(case_b_proposal), StopReason.APPROVAL_EXPIRED)
+    assert len(log.entries(EventType.PROPOSAL)) == 1
+
+
+def test_resubmit_after_approval_still_pending(ex, case_b_proposal, approvals, log):
+    h = ex.submit(case_b_proposal).action_hash
+    approvals.decide("CASE-B", h, "SUP-1", True, "INV-01")
+    r = ex.submit(case_b_proposal)
+    assert (r.status, r.action_hash) == ("PENDING_APPROVAL", h)
+    assert len(log.entries(EventType.PROPOSAL)) == 1

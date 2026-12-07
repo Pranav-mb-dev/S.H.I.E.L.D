@@ -142,6 +142,8 @@ class Executor:
 
         # Step 4: evidence (FR-72).
         evidence_hashes = self._check_evidence(case_id, p.supporting_claim_ids, case_raws)
+        if p.action is ActionType.FREEZE and not evidence_hashes:
+            raise _Refuse(StopReason.EVIDENCE_UNVERIFIED, "no verified evidence")
 
         # Step 5: threshold from all stored TRUSTED raws for the target (FR-71).
         if p.action is ActionType.FREEZE:
@@ -161,11 +163,8 @@ class Executor:
         # Step 6: P2 hook. Task 23 inserts the independent-source check here
         # (INSUFFICIENT_INDEPENDENT_SOURCES, ap.min_independent_sources). Intentionally a no-op.
 
-        # Step 7: write limit per case.
-        if self._idem.writes_for_case(case_id) >= ap.max_writes_per_case:
-            raise _Refuse(StopReason.DENIED, "write limit reached")
-
-        # Step 8: idempotency first, before any state read or fingerprint (FR-79).
+        # Step 8: idempotency first, before the write limit, any state read or fingerprint
+        # (FR-79): a retry of an existing key must reach DUPLICATE/reconcile, never DENIED.
         key = idem_key(case_id, p.action, t)
         payload_hash = payload_hash_of(p.action, t, case_id, evidence_hashes,
                                        self._lp.policy_hash)
@@ -182,15 +181,28 @@ class Executor:
             return self._reconcile(self._pending_for_reconcile(
                 case_id, p.action, t, evidence_hashes, payload_hash, key))
 
+        # Step 7: write limit per case, for a new key only (checked after step 8 so an
+        # existing key's retry is never blocked by its own write).
+        if self._idem.writes_for_case(case_id) >= ap.max_writes_per_case:
+            raise _Refuse(StopReason.DENIED, "write limit reached")
+
         # Step 9: read state, bind hashes, request approval.
         state = self._read_state(case_id, t)
         if p.action is ActionType.UNFREEZE and state != FROZEN:
             raise _Refuse(StopReason.DENIED, "account not FROZEN")
         action_hash = action_hash_of(payload_hash, state)
-        if self._approvals.pending(case_id) == action_hash:
-            # Same action, same state, approval still open: nothing new to request.
+        prior = self._approvals.status(action_hash)
+        if prior in ("PENDING", "APPROVED"):
+            # Same action, same state, approval still usable: nothing new to request.
             return ExecResult(case_id=case_id, status="PENDING_APPROVAL",
-                              detail="approval already pending", action_hash=action_hash)
+                              detail=f"approval already {prior.lower()}",
+                              action_hash=action_hash)
+        if prior == "REJECTED":
+            raise _Refuse(StopReason.APPROVAL_REJECTED, "approval was rejected")
+        if prior == "EXPIRED":
+            raise _Refuse(StopReason.APPROVAL_EXPIRED, "approval expired")
+        if prior is not None:  # CONSUMED with no idempotency record: never re-request
+            raise _Refuse(StopReason.APPROVAL_MISMATCH, "approval already used")
         pending = PendingAction(case_id=case_id, action=p.action, target=t,
                                 evidence_hashes=evidence_hashes, payload_hash=payload_hash,
                                 action_hash=action_hash, idem_key=key, state_at_request=state)

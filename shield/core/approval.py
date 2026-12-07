@@ -77,6 +77,19 @@ class ApprovalStore:
         except sqlite3.IntegrityError:
             raise ValueError(f"approval already requested for {action_hash}") from None
 
+    def status(self, action_hash: str) -> str | None:
+        """Read-only: None (never requested), PENDING, APPROVED, REJECTED, EXPIRED or CONSUMED."""
+        row = self._row(action_hash)
+        if row is None:
+            return None
+        if row[7]:
+            return "CONSUMED"
+        if row[4] == "REJECTED":
+            return "REJECTED"
+        if self._clock.now() >= datetime.fromisoformat(row[3]):
+            return "EXPIRED"
+        return "APPROVED" if row[4] == "APPROVED" else "PENDING"
+
     def pending(self, case_id: str) -> str | None:
         now = self._clock.now()
         rows = self._conn.execute(

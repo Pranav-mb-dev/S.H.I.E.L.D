@@ -136,3 +136,24 @@ def test_concurrent_consume_exactly_one(tmp_path, clock, lp):
     [t.join() for t in ts]
     c0.close()
     assert results.count("ok") == 1 and len(results) == 8
+
+
+def test_status_read_only(approvals, clock, log):
+    assert approvals.status(H) is None
+    approvals.request("CASE-B", H, 600)
+    assert approvals.status(H) == "PENDING"
+    n = len(log.entries())
+    approvals.decide("CASE-B", H, "SUP-1", True, "INV-01")
+    assert approvals.status(H) == "APPROVED"
+    approvals.consume(H)
+    assert approvals.status(H) == "CONSUMED"
+    h2, h3 = "2" * 64, "3" * 64
+    approvals.request("CASE-B", h2, 600)
+    approvals.decide("CASE-B", h2, "SUP-1", False, "INV-01")
+    assert approvals.status(h2) == "REJECTED"
+    approvals.request("CASE-B", h3, 600)
+    clock.advance(600)
+    assert approvals.status(h3) == "EXPIRED"
+    n = len(log.entries())
+    approvals.status(h3)
+    assert len(log.entries()) == n  # pure read: no log entry, no state change
