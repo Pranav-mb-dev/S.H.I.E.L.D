@@ -100,3 +100,23 @@ def test_hash_stable_across_whitespace(policy_path):
     h = load_policy(policy_path).policy_hash
     _append(policy_path, "\n# comment\n")
     assert load_policy(policy_path).policy_hash == h
+
+
+def _set_tier(p, name, tier, callers=None):
+    d = _load(p)
+    d["tools"][name]["tier"] = tier
+    if callers is not None:
+        d["tools"][name]["callers"] = callers
+    _dump(p, d)
+
+
+def test_write_tool_downgraded_to_read_rejected(policy_path):
+    _set_tier(policy_path, "set_account_status", "READ", ["worker", "executor"])
+    with pytest.raises(PolicyError):
+        load_policy(policy_path)
+
+
+def test_get_case_relabelled_read_rejected(policy_path):
+    _set_tier(policy_path, "get_case", "READ")
+    with pytest.raises(PolicyError):
+        load_policy(policy_path)

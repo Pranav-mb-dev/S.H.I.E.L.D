@@ -17,6 +17,14 @@ REQUIRED_TOOLS = {
     "set_account_status", "get_account_status", "get_case",
 }
 _NEVER_WORKER = ("get_account_status", "get_case")
+_EXPECTED_TIER = {
+    "query_transactions": Tier.READ,
+    "get_account_profile": Tier.READ,
+    "read_case_notes": Tier.READ,
+    "get_account_status": Tier.INTERNAL_READ,
+    "get_case": Tier.INTERNAL_READ,
+    "set_account_status": Tier.WRITE,
+}
 
 
 class PolicyError(Exception):
@@ -116,6 +124,9 @@ def _check(pol: Policy) -> None:
     missing = REQUIRED_TOOLS - set(pol.tools)
     if missing:
         raise PolicyError(f"required tools missing: {sorted(missing)}")
+    for name, tier in _EXPECTED_TIER.items():
+        if pol.tools[name].tier is not tier:
+            raise PolicyError(f"tool {name} must have tier {tier.value}")
     for role, rp in pol.roles.items():
         for t in rp.allowed_tools:
             if t not in pol.tools:
