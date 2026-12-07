@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shield"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.6", "pyyaml", "typer", "rich"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+p2 = ["hypothesis", "cryptography"]
+
+[project.scripts]
+shield = "shield.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["shield*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
