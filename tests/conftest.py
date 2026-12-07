@@ -459,3 +459,81 @@ def ex_after_freeze(ex_pending, approvals):
     r = ex_pending.ex.execute("CASE-B", ex_pending.h)
     assert r.status == "CONFIRMED", r
     return ex_pending
+
+
+# --- agents fixtures (Task 15) ----------------------------------------------------------
+
+
+@pytest.fixture
+def gw_small(tmp_path, log, blobs, order_registry, case_b, registry, clock, sleep):
+    """A5 world: CASE-B gateway over a policy file where counterparty_analyst has 3 calls.
+
+    Independent of `gw` (both would register CASE-B). Returns a namespace with the gateway,
+    its LoadedPolicy, the sealed orders and `client(role)`.
+    """
+    from types import SimpleNamespace
+
+    import yaml
+
+    from shield.core.gateway import Gateway
+    from shield.core.models import Role
+    from shield.core.orders import PlanChoice, build_orders
+    from shield.policy.loader import PolicyGuard, default_policy_path, load_policy
+
+    raw = yaml.safe_load(default_policy_path().read_text(encoding="utf-8"))
+    raw["roles"]["counterparty_analyst"]["budget"]["calls"] = 3
+    d = tmp_path / "small"
+    d.mkdir()
+    path = d / "policy.yaml"
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    glp = load_policy(path)
+    os_ = build_orders(case_b, PlanChoice(roles=tuple(Role), days=30), glp, clock)
+    order_registry.register("CASE-B", os_, "supervisor")
+    order_registry.lock("CASE-B")
+    g = Gateway(glp, PolicyGuard(glp), log, blobs, order_registry, registry, clock, sleep)
+    g.open_case_budget("CASE-B")
+    return SimpleNamespace(gw=g, lp=glp, orders=os_,
+                           client=lambda role: _client(g, os_, role))
+
+
+@pytest.fixture
+def metered(log, lp):
+    """Factory: wrap `inner` in a MeteredProvider on the worker's own ledger account.
+
+    `on_call` appends an LLM_CALL audit entry, as the orchestrator will.
+    """
+    from shield.agents.llm.provider import MeteredProvider
+    from shield.core.events import EventType
+
+    def on_call(actor, tokens):
+        log.append(EventType.LLM_CALL, actor, {"actor": actor, "tokens": tokens}, lp.policy_hash)
+
+    def make(inner, client, gateway, max_tokens=2048):
+        o = client.order
+        return MeteredProvider(inner, gateway.ledger(o.case_id), o.order_id, max_tokens, on_call)
+
+    return make
+
+
+@pytest.fixture
+def case_clients(gw, orders, order_registry, lp, clock):
+    """`case_clients(case_id)` -> {Role: GatewayClient} for CASE-B, CASE-C, CASE-INNOCENT."""
+    from shield.core.cases import CaseRecord
+    from shield.core.models import Role
+    from shield.core.orders import PlanChoice, build_orders
+
+    subjects = {"CASE-C": ("ACCT-1003", "T-C1"), "CASE-INNOCENT": ("ACCT-1002", "T-I2")}
+    made = {"CASE-B": orders}
+
+    def get(case_id):
+        if case_id not in made:
+            subj, txn = subjects[case_id]
+            case = CaseRecord(case_id=case_id, subject_account=subj, flagged_txn_id=txn,
+                              opened_by="analyst")
+            os_ = build_orders(case, PlanChoice(roles=tuple(Role), days=30), lp, clock)
+            order_registry.register(case_id, os_, "supervisor")
+            order_registry.lock(case_id)
+            made[case_id] = os_
+        return {o.worker_role: gw.client_for(o) for o in made[case_id]}
+
+    return get
