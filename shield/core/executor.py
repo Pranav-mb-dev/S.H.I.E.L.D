@@ -1,13 +1,15 @@
 """Executor: the only component that can trigger a write (FR-70).
 
 `submit` runs PRD §10.6 steps 1-9 over a proposal from the (untrusted) supervisor and,
-when every gate passes, requests human approval. It never starts a new write; it only
-reconciles an in-flight one (an existing INTENT/EXECUTED record).
+when every gate passes, requests human approval. It never writes: on an existing
+INTENT/EXECUTED record it reconciles by read-back, which reads and confirms only.
 
 `execute` runs steps 10-12 after a human approved: re-verify, consume the single-use
 approval, atomically claim the idempotency INTENT, log, write, read the account back and
-confirm. A lost response or crash is reconciled by read-back, so an action has at most one
-execution (FR-74..79). Every gate fails closed.
+confirm. Only the call that claimed the INTENT ever writes (once, plus one retry after its
+own failed attempt and a read-back); every other call that finds the record reconciles by
+read-back without writing. So an action has at most one execution (FR-74..79). Every gate
+fails closed.
 """
 from __future__ import annotations
 
@@ -46,6 +48,8 @@ _ACTION_POLICY = {ActionType.FREEZE: "freeze", ActionType.UNFREEZE: "unfreeze"}
 _DESIRED = {ActionType.FREEZE: FROZEN, ActionType.UNFREEZE: "ACTIVE"}
 # Write failures where the call may not have reached the system: read back, maybe retry once.
 _TRANSIENT = (StopReason.TOOL_FAILURE, StopReason.TIMEOUT)
+_IDEM_ORDER = {IdemState.INTENT: 0, IdemState.EXECUTED: 1, IdemState.CONFIRMED: 2}
+INTENT_UNCONFIRMED = "intent without confirmed write; human must verify"
 
 ExecStatus = Literal["PENDING_APPROVAL", "CONFIRMED", "REFUSED", "ESCALATED", "DUPLICATE"]
 
@@ -282,17 +286,23 @@ class Executor:
         return self._write(pa, approval.approver_id, may_retry=True)
 
     def _reconcile(self, pending: PendingAction) -> ExecResult:
-        """Resolve an INTENT/EXECUTED record by read-back (FR-75, §10.7).
+        """Resolve an existing INTENT/EXECUTED record by read-back (FR-75, §10.7).
 
-        Relies only on `idem_key`, `target` and `action`: the pending action may be rebuilt
-        with an UNKNOWN state, and the fingerprint/approval is never re-checked (FR-79).
+        Reached from another call (a `submit` or second `execute` on an existing key), so it
+        reads and confirms but NEVER writes: only the call that claimed the INTENT may retry
+        its own write. Relies only on `idem_key`, `target` and `action` (the pending action
+        may be rebuilt with an UNKNOWN state); the fingerprint/approval is never re-checked
+        (FR-79).
         """
-        return self._confirm(pending, self._approver_for(pending.idem_key), may_retry=True)
+        return self._confirm(pending, unconfirmed=INTENT_UNCONFIRMED)
 
     # --- write and read-back -----------------------------------------------------------
 
     def _write(self, pa: PendingAction, approver_id: str | None, may_retry: bool) -> ExecResult:
-        """Log ACTION_INTENT, make one write attempt, then confirm by read-back."""
+        """Log ACTION_INTENT, make one write attempt, then confirm by read-back.
+
+        Only called by the `execute` that claimed the INTENT, never by `_reconcile`.
+        """
         case_id = pa.case_id
         try:
             self._log.append(EventType.ACTION_INTENT, ACTOR,
@@ -310,14 +320,16 @@ class Executor:
             # A write the gateway refused for a non-transient reason is never retried.
             return self._confirm(pa, approver_id,
                                  may_retry=may_retry and d.stop_reason in _TRANSIENT)
-        self._idem.advance(pa.idem_key, IdemState.EXECUTED)
+        self._advance_forward(pa.idem_key, IdemState.EXECUTED)
         self._log_result(pa, "EXECUTED", "")
-        return self._confirm(pa, approver_id, may_retry=False)
+        return self._confirm(pa)
 
-    def _confirm(self, pa: PendingAction, approver_id: str | None,
-                 may_retry: bool) -> ExecResult:
-        """Read back. Desired -> CONFIRMED. Not desired and still INTENT -> retry the write
-        once (read back first, FR-75). Otherwise, or if the state is unknown -> ESCALATED."""
+    def _confirm(self, pa: PendingAction, approver_id: str | None = None,
+                 may_retry: bool = False,
+                 unconfirmed: str = "write not confirmed by read-back") -> ExecResult:
+        """Read back. Desired -> CONFIRMED. Not desired and still INTENT -> retry the own
+        write once if `may_retry` (read back first, FR-75). Otherwise, or if the state is
+        unknown -> ESCALATED."""
         desired = _DESIRED[pa.action]
         observed = self._read_back(pa)
         if observed is None:
@@ -327,17 +339,34 @@ class Executor:
                           "idem_key": pa.idem_key, "observed": observed, "desired": desired,
                           "confirmed": observed == desired}, self._lp.policy_hash)
         if observed == desired:
-            self._idem.advance(pa.idem_key, IdemState.EXECUTED)
-            self._idem.advance(pa.idem_key, IdemState.CONFIRMED)
-            self._cases.set_status(pa.case_id, CaseStatus.COMPLETE, StopReason.COMPLETED)
+            self._advance_forward(pa.idem_key, IdemState.EXECUTED)
+            self._advance_forward(pa.idem_key, IdemState.CONFIRMED)
+            status = self._cases.status(pa.case_id)
+            if status is CaseStatus.ESCALATED:
+                # Escalated meanwhile (e.g. a concurrent reconcile saw the write in flight):
+                # the write is confirmed, but the escalation stands for the human.
+                return ExecResult(case_id=pa.case_id, status="ESCALATED",
+                                  stop_reason=StopReason.ESCALATED,
+                                  detail="write confirmed; case escalated during execution",
+                                  action_hash=pa.action_hash)
+            if status is not CaseStatus.COMPLETE:
+                self._cases.set_status(pa.case_id, CaseStatus.COMPLETE, StopReason.COMPLETED)
             return ExecResult(case_id=pa.case_id, status="CONFIRMED",
                               stop_reason=StopReason.COMPLETED, action_hash=pa.action_hash)
         rec = self._idem.get(pa.idem_key)
-        if rec is not None and rec.state is IdemState.EXECUTED:
+        if rec is not None and rec.state is not IdemState.INTENT:
             return self._escalated(pa, "account state disagrees with recorded execution")
-        if may_retry and rec is not None and rec.state is IdemState.INTENT:
+        if may_retry and rec is not None:
             return self._write(pa, approver_id, may_retry=False)
-        return self._escalated(pa, "write not confirmed by read-back")
+        return self._escalated(pa, unconfirmed)
+
+    def _advance_forward(self, key: str, state: IdemState) -> None:
+        """Advance the record unless it is already at or past `state` (a lost race is fine)."""
+        rec = self._idem.get(key)
+        if rec is None:
+            raise KeyError(key)
+        if _IDEM_ORDER[rec.state] < _IDEM_ORDER[state]:
+            self._idem.advance(key, state)
 
     def _read_back(self, pa: PendingAction) -> str | None:
         """The account status, or None when it cannot be read as TRUSTED (state unknown)."""
@@ -351,14 +380,6 @@ class Executor:
                          {"case_id": pa.case_id, "action": pa.action.value, "target": pa.target,
                           "idem_key": pa.idem_key, "outcome": outcome, "detail": detail},
                          self._lp.policy_hash)
-
-    def _approver_for(self, key: str) -> str | None:
-        """The approver on the first ACTION_INTENT logged for this key, if any."""
-        for e in self._log.entries(EventType.ACTION_INTENT):
-            pl = self._log.payload(e)
-            if isinstance(pl, dict) and pl.get("idem_key") == key:
-                return pl.get("approver_id")
-        return None
 
     # --- helpers ---------------------------------------------------------------------
 

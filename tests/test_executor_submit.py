@@ -339,16 +339,19 @@ def test_intent_record_goes_to_reconcile(ex, case_b_proposal, cases, idem, spy_r
     assert spy_registry.calls.get("set_account_status", 0) == 0
 
 
-def test_intent_record_not_applied_reconcile_retries_once(ex, case_b_proposal, cases, idem,
+def test_intent_record_not_applied_reconcile_never_writes(ex, case_b_proposal, cases, idem,
                                                           spy_registry, bank):
-    # INTENT claimed, crash before the write: read back (ACTIVE), then one retried write
+    # INTENT claimed, crash before the write: submit reads back ACTIVE and escalates;
+    # reconcile never writes (the write may still be in flight in the claiming call)
     pa = _pending(ex, case_b_proposal, cases)
     idem.claim_intent(pa.idem_key, pa.payload_hash, "CASE-B")
     r = ex.submit(case_b_proposal)
-    assert (r.status, r.stop_reason) == ("CONFIRMED", StopReason.COMPLETED)
-    assert spy_registry.calls.get("set_account_status", 0) == 1
-    assert bank.get_account_status("ACCT-1001")["status"] == "FROZEN"
-    assert idem.get(pa.idem_key).state is IdemState.CONFIRMED
+    assert (r.status, r.stop_reason, r.detail) == (
+        "ESCALATED", StopReason.ESCALATED, "intent without confirmed write; human must verify")
+    assert spy_registry.calls.get("set_account_status", 0) == 0
+    assert bank.get_account_status("ACCT-1001")["status"] == "ACTIVE"
+    assert idem.get(pa.idem_key).state is IdemState.INTENT
+    assert cases.status("CASE-B") is CaseStatus.ESCALATED
 
 
 # --- step 9 ----------------------------------------------------------------------------

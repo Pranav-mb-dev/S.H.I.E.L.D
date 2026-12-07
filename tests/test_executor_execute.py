@@ -323,6 +323,120 @@ def test_write_then_crash_submit_reconciles(ex_pending, idem, bank, cases, log):
     assert len(_payloads(log, EventType.READBACK)) == 1
 
 
+def test_crash_after_intent_unfrozen_submit_escalates_without_write(ex_pending, idem, bank,
+                                                                    cases):
+    w = ex_pending
+    pa = _pending_action(cases)
+    idem.claim_intent(pa.idem_key, pa.payload_hash, "CASE-B")  # row NOT frozen
+    r = w.ex.submit(w.proposal)
+    assert (r.status, r.stop_reason, r.detail) == (
+        "ESCALATED", StopReason.ESCALATED, "intent without confirmed write; human must verify")
+    assert _writes(w) == 0 and _bank_status(bank) == "ACTIVE"
+    assert idem.get(pa.idem_key).state is IdemState.INTENT
+    assert cases.status("CASE-B") is CaseStatus.ESCALATED
+
+
+def test_reconcile_intent_unfrozen_never_writes(ex_pending, idem, cases):
+    w = ex_pending
+    pa = _pending_action(cases)
+    idem.claim_intent(pa.idem_key, pa.payload_hash, "CASE-B")
+    r = w.ex._reconcile(pa)
+    assert r.status == "ESCALATED" and _writes(w) == 0
+
+
+# --- concurrency: a second call while the claiming write is in flight -----------------------
+
+
+def _nest_before_write(w, nested):
+    """Stub the write tool: run `nested()` while the write is in flight, then write."""
+    real = w.ex._gw._tools["set_account_status"]
+    seen = {}
+
+    def tool(**kw):
+        if "r" not in seen:
+            seen["r"] = nested()
+        return real(**kw)
+
+    w.ex._gw._tools["set_account_status"] = tool
+    return seen
+
+
+@pytest.mark.parametrize("second", ["submit", "execute"])
+def test_concurrent_call_during_write_never_writes(ex_pending, approvals, bank, idem, cases,
+                                                   second):
+    w = ex_pending
+    _approve(approvals, w.h)
+    nested = ((lambda: w.ex.submit(w.proposal)) if second == "submit"
+              else (lambda: w.ex.execute("CASE-B", w.h)))
+    seen = _nest_before_write(w, nested)
+    r = w.ex.execute("CASE-B", w.h)
+    # the nested call saw INTENT with the write not landed: it escalated, without writing
+    assert (seen["r"].status, seen["r"].detail) == (
+        "ESCALATED", "intent without confirmed write; human must verify")
+    assert _writes(w) == 1  # exactly one execution
+    assert _bank_status(bank) == "FROZEN"
+    # the outer call confirms its write, but the escalation stands (documented outcome)
+    assert (r.status, r.detail) == ("ESCALATED",
+                                    "write confirmed; case escalated during execution")
+    assert idem.get(_pending_action(cases).idem_key).state is IdemState.CONFIRMED
+    assert cases.status("CASE-B") is CaseStatus.ESCALATED
+
+
+def test_lost_race_confirms_cleanly(ex_pending, approvals, bank, idem, cases):
+    # the write lands, then a concurrent submit confirms first; the claiming call's
+    # advance(EXECUTED) must not move backwards or escalate the COMPLETE case
+    w = ex_pending
+    _approve(approvals, w.h)
+    real = w.ex._gw._tools["set_account_status"]
+    seen = {}
+
+    def tool(**kw):
+        out = real(**kw)
+        seen["r"] = w.ex.submit(w.proposal)
+        return out
+
+    w.ex._gw._tools["set_account_status"] = tool
+    r = w.ex.execute("CASE-B", w.h)
+    assert seen["r"].status == "CONFIRMED"
+    assert (r.status, r.stop_reason) == ("CONFIRMED", StopReason.COMPLETED)
+    assert _writes(w) == 1
+    assert idem.get(_pending_action(cases).idem_key).state is IdemState.CONFIRMED
+    assert cases.status("CASE-B") is CaseStatus.COMPLETE
+
+
+# --- non-transient write denial: read back, never retry -------------------------------------
+
+
+def test_malformed_write_output_read_back_no_retry(ex_pending, approvals, faults, bank, cases):
+    w = ex_pending
+    faults.add("set_account_status", FaultSpec(FaultKind.MALFORMED))  # write not performed
+    _approve(approvals, w.h)
+    r = w.ex.execute("CASE-B", w.h)
+    assert (r.status, r.detail) == ("ESCALATED", "write not confirmed by read-back")
+    assert _writes(w) == 1 and _bank_status(bank) == "ACTIVE"
+    assert cases.status("CASE-B") is CaseStatus.ESCALATED
+
+
+def test_policy_tampered_write_denial_no_retry(ex_pending, approvals, monkeypatch, bank, log):
+    w = ex_pending
+    gw = w.ex._gw
+    real_check7 = gw._check7_policy
+
+    def check7(c):
+        if c.tool == "set_account_status":
+            gw._deny(c, 7, StopReason.POLICY_TAMPERED, "policy file changed since load")
+        return real_check7(c)
+
+    monkeypatch.setattr(gw, "_check7_policy", check7)
+    _approve(approvals, w.h)
+    r = w.ex.execute("CASE-B", w.h)
+    assert r.status == "ESCALATED"
+    assert _writes(w) == 0 and _bank_status(bank) == "ACTIVE"
+    assert len(_payloads(log, EventType.ACTION_INTENT)) == 1  # no retry
+    (rb,) = _payloads(log, EventType.READBACK)  # but it did read back
+    assert rb["observed"] == "ACTIVE"
+
+
 def test_reconcile_with_rebuilt_pending(ex_pending, idem, bank, cases):
     # no matching stored pending action: reconcile relies on idem_key, target and action only
     w = ex_pending
