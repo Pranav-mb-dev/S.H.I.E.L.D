@@ -45,7 +45,9 @@ Notes:
   flag), then shows the screen and asks for confirmation; add `--decision approve` (or
   `reject`) to skip the confirmation. For an unattended run, pipe the PIN on stdin, e.g.
   `echo 246810 | shield approve --case CASE-B --approver APR-01 --decision approve`; with
-  no PIN (empty stdin) it refuses and exits 1. An unknown approver, a wrong PIN, or the person who
+  no PIN (empty stdin) it refuses and exits 1. In a terminal that is not a Windows console
+  (for example Git Bash/mintty without winpty) the PIN is read as a plain line and shown as
+  you type; use winpty, cmd or PowerShell to keep it hidden. An unknown approver, a wrong PIN, or the person who
   opened the case (CASE-B was opened by `INV-01`) is refused, logged as a DENIAL, and the
   command exits 1.
 - Demo-only approver PINs for the seeded synthetic data (never reuse them):

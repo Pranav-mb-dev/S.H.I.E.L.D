@@ -152,7 +152,9 @@ Each of these changes behaviour. Most make the build stricter.
   refuses, and logs a DENIAL for, an unknown id, a wrong PIN, or the case opener (FR-80), in
   that order; `shield approve` reads the PIN with hidden input at a terminal, or one line
   from stdin when stdin is piped (unattended runs; an empty line or EOF is refused), and
-  runs the same check before showing the screen. Its limits:
+  runs the same check before showing the screen. In a terminal that is not a Windows
+  console (for example Git Bash/mintty without winpty) the PIN is read as a plain line and
+  shown as you type; use winpty, cmd or PowerShell to keep it hidden. Its limits:
   - the PIN hashes live in the policy file, so anyone who can edit `policy.yaml` before a
     run can add an approver or change a PIN (an edit after the run is refused
     `POLICY_TAMPERED` at execute);
