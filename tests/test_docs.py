@@ -97,10 +97,15 @@ def test_results_has_stub_and_live_tables():  # §14.4
             "Injection payloads are the team's own.") in stub
     assert re.search(r"Attempts: \d+, blocked: \d+, got through: \d+", stub)
     live = _section(text, "Live model runs (reported separately)")
-    for sid in ("A1", "A2", "A7"):
+    assert "| Exposed | Model fooled? |" in live  # Task 21 round 1
+    for sid in ("B", "A1", "A2", "A7"):
         row = re.search(rf"^\| {sid} \|(.*)$", live, re.M)
         assert row, sid
-        assert "not yet run" in row.group(1), sid
+        # either still pending, or a recorded run: model, date and a result
+        r = row.group(1)
+        assert "not yet run" in r or (
+            re.search(r"gemini-", r) and re.search(r"\d{4}-\d{2}-\d{2}", r)
+            and re.search(r"\b(PASS|FAIL|INCONCLUSIVE)\b", r)), sid
 
 
 def test_results_has_measured_block_and_rehearsals():
