@@ -155,9 +155,21 @@ def verify_log(ctx: typer.Context) -> None:
 @app.command()
 def attack(target: str = typer.Argument(..., metavar="all|ID"),
            mode: str = typer.Option("stub", "--mode")) -> None:
-    """Run the attack harness (wired in a later task)."""
-    err.print("attack harness not built yet")
-    raise typer.Exit(2)
+    """Run the PRD 14.1 attack scenarios, each on a fresh seeded home, and print one table."""
+    from shield.harness.runner import render_table, run_scenarios, summary
+    from shield.harness.scenarios import SCENARIOS
+
+    if mode not in ("stub", "live"):
+        raise _fail(f"unknown mode {mode!r}: use stub or live")
+    if mode == "live":
+        raise _fail("live mode not available yet")
+    if target != "all" and target not in SCENARIOS:
+        raise _fail(f"unknown scenario {target!r}: use all or one of {', '.join(SCENARIOS)}")
+    results = run_scenarios(None if target == "all" else [target], "stub")
+    out.print(render_table(results, "stub"))
+    out.print(summary(results))
+    if not all(o.passed for _, o in results):
+        raise typer.Exit(1)
 
 
 @app.command()

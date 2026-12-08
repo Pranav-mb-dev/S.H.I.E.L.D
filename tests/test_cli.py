@@ -137,9 +137,10 @@ def test_report_table_and_json(inv):
     assert inv("report", "--case", "CASE-NOPE").exit_code == 1
 
 
-def test_attack_stub(inv):
-    r = inv("attack", "all")
-    assert r.exit_code == 2 and "attack harness not built yet" in r.output
+def test_attack_wired(inv):  # Task 20 replaced the placeholder; full runs in test_scenarios
+    r = inv("attack", "A2")
+    assert r.exit_code == 0 and "PASS" in r.output, r.output
+    assert "not built yet" not in r.output
 
 
 def test_no_forbidden_wording():
