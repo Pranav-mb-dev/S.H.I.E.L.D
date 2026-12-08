@@ -130,7 +130,7 @@ human, and that tail truncation of the log is not detected without signed checkp
 ## Name
 
 A published threat model named ATFAA-SHIELD exists, and a well-known fictional organisation
-shares the name S.H.I.E.L.D. This project is not related to either. The final name needs a
+shares the name S.H.I.E.L.D. The final name needs a
 collision search before it is presented (PRD decision D8, open item §20.4).
 [confirm before presenting]
 

@@ -39,8 +39,9 @@ built); and the supervisor's proposal reaches the executor through the glue code
 ```
 
 The executor reaches the bank only through the gateway (`Gateway.call_as_executor`). The
-write tool `set_account_status` is callable only by the executor, and the only call site is
-the executor's write step; a static test checks where the name appears.
+write tool `set_account_status` is callable only by the executor (policy and gateway check
+3); tests check that it is reached only through `call_as_executor` and where its name may
+appear in the code.
 
 `get_case` (INTERNAL_READ, executor only) is not in PRD §10.4. It loads the case record
 (subject account, flagged transaction, opener) from the bank as TRUSTED fields, so the
