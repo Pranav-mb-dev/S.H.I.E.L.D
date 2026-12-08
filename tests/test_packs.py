@@ -523,3 +523,44 @@ def test_worker_cannot_set_stop_detail(ta_fetch, blobs, policy):
     d = _draft([], [], stop_detail="required profiles not fetched: none")
     with pytest.raises(PackInvalid):
         validate_pack(d, order, log_, blobs, policy)
+
+
+
+# --- tool_log verified against the gateway's audit log (fix 1 round 2) -----------------
+
+
+def test_verified_tool_log_keeps_only_gateway_backed_entries(ta, ca, orders, log):
+    from shield.core.packs import verified_tool_log
+
+    order = _order(orders, Role.COUNTERPARTY_ANALYST)
+    txn = ca.call("query_transactions", TXN)
+    prof = ca.call("get_account_profile", {"account_id": "ACCT-2001"})
+    narrow = {"account_id": "ACCT-1001", "days": 7}
+    nar = ca.call("query_transactions", narrow)
+    other = ta.call("query_transactions", TXN)  # another order's result
+    good = (_entry(0, "query_transactions", TXN, txn),
+            _entry(1, "get_account_profile", {"account_id": "ACCT-2001"}, prof))
+    denied = _entry(2, "set_account_status", {"x": 1}, decision="DENIED",
+                    stop_reason=StopReason.DENIED)
+    forged_hash = ToolLogEntry(call_index=3, tool="query_transactions",
+                               args_hash=sha256_hex(TXN), decision="ALLOWED",
+                               raw_hash=nar.raw_hash)          # narrow call, full-window hash
+    wrong_tool = _entry(4, "get_account_profile", TXN, txn)     # right raw, wrong tool
+    foreign = _entry(5, "query_transactions", TXN, other)       # ta's raw in ca's log
+    unknown = ToolLogEntry(call_index=6, tool="query_transactions", args_hash=sha256_hex(TXN),
+                           decision="ALLOWED", raw_hash="f" * 64)
+    full_log = good + (denied, forged_hash, wrong_tool, foreign, unknown)
+    if txn.raw_hash == other.raw_hash:  # content-addressed: same rows, same blob
+        full_log = good + (denied, forged_hash, wrong_tool, unknown)
+    assert verified_tool_log(log, order.order_id, full_log) == good + (denied,)
+
+
+def test_no_transactions_call_lists_only_specific_token(ca, orders, blobs, policy):
+    order = _order(orders, Role.COUNTERPARTY_ANALYST)
+    prof = ca.call("get_account_profile", PROFILE)
+    log_ = (_entry(0, "get_account_profile", PROFILE, prof),)
+    d = _draft([{"item_id": "p", "raw_hash": prof.raw_hash, "field_path": "opened_at"}],
+               [_claim(("p",), predicate="NEW_COUNTERPARTIES", value="FALSE")])
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.PARTIAL and pack.stop_reason is StopReason.DENIED
+    assert pack.missing == ("query_transactions:ACCT-1001",)

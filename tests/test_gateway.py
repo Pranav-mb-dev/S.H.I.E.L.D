@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from shield.core.audit_log import AuditWriteError
+from shield.core.canonical import sha256_hex
 from shield.core.events import EventType
 from shield.core.gateway import ToolDenied
 from shield.core.models import Role, Tier, ToolGrant, Trust
@@ -337,7 +338,8 @@ def test_tool_result_payload_shape(ta, log):
     out = ta.call("query_transactions", TXN)
     p = _payloads(log, EventType.TOOL_RESULT)[0]
     assert p == {"case_id": "CASE-B", "order_id": ta.order.order_id,
-                 "tool": "query_transactions", "raw_hash": out.raw_hash}
+                 "tool": "query_transactions", "raw_hash": out.raw_hash,
+                 "args_hash": sha256_hex(TXN)}
 
 
 def test_denial_payload_shape(ta, log):

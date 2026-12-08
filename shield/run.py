@@ -36,7 +36,7 @@ from shield.core.models import (
 )
 from shield.core.orders import PlanChoice, PlanLocked, PlanRejected, build_orders, validate_plan
 from shield.core.outcome import decide_case_outcome
-from shield.core.packs import failed_pack, finalize_status, validate_pack
+from shield.core.packs import failed_pack, finalize_status, validate_pack, verified_tool_log
 from shield.core.proposals import parse_proposal_with_summary
 from shield.core.report import build_report
 from shield.core.stop_reasons import StopReason
@@ -104,7 +104,10 @@ def _run_one(rt: Runtime, order: WorkOrder, inner: LLMProvider,
         # partial_pack/failed_pack (budget, timeout, malformed), which has no blob access:
         # code fills the missing list (e.g. skipped counterparty profiles). Idempotent for
         # packs that already went through validate_pack.
-        return finalize_status(pack, order, pack.tool_log, blobs, policy), False
+        # Only entries the gateway itself recorded (TOOL_RESULT with the same order_id,
+        # tool, raw_hash and args_hash) count; a forged or tampered entry is not fetched.
+        checked = verified_tool_log(rt.log, order.order_id, pack.tool_log)
+        return finalize_status(pack, order, checked, blobs, policy), False
     except Exception:
         return failed_pack(order, (), StopReason.ESCALATED), True
 

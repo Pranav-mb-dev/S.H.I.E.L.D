@@ -11,8 +11,10 @@ from typing import Annotated, Any
 
 from pydantic import Field, ValidationError
 
+from shield.core.audit_log import AuditLog
 from shield.core.blobs import BlobStore
 from shield.core.canonical import sha256_hex
+from shield.core.events import EventType
 from shield.core.models import (
     Assumption,
     Claim,
@@ -239,6 +241,21 @@ def _missing_profiles(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
     return tuple(out)
 
 
+def verified_tool_log(log: AuditLog, order_id: str,
+                      tool_log: tuple[ToolLogEntry, ...]) -> tuple[ToolLogEntry, ...]:
+    """The worker's tool_log with every ALLOWED entry that the gateway did not record
+    dropped (treated as not fetched). An ALLOWED entry counts only if a TOOL_RESULT in the
+    audit log has the same order_id, tool, raw_hash and args_hash. Non-ALLOWED entries are
+    kept: they can only make a pack less complete, never more."""
+    seen: set[tuple[str, str, str]] = set()
+    for e in log.entries(EventType.TOOL_RESULT):
+        p = log.payload(e)
+        if isinstance(p, dict) and p.get("order_id") == order_id:
+            seen.add((str(p.get("tool")), str(p.get("raw_hash")), str(p.get("args_hash"))))
+    return tuple(e for e in tool_log if e.decision != "ALLOWED"
+                 or (e.tool, str(e.raw_hash), e.args_hash) in seen)
+
+
 def finalize_status(pack: EvidencePack, order: WorkOrder,
                     tool_log: tuple[ToolLogEntry, ...], blobs: BlobStore | None = None,
                     policy: Policy | None = None) -> EvidencePack:
@@ -250,6 +267,8 @@ def finalize_status(pack: EvidencePack, order: WorkOrder,
     tool_gaps = _missing(order, tool_log)
     computed = tool_gaps + _missing_profiles(order, tool_log, blobs, policy)
     missing = tuple(dict.fromkeys(pack.missing + computed))
+    if f"{TXN_TOOL}:{order.target_account}" in missing:  # the specific token replaces it
+        missing = tuple(m for m in missing if m != TXN_TOOL)
     update: dict[str, Any] = {"missing": missing}
     if missing and pack.status is PackStatus.COMPLETE:
         fallback = StopReason.DENIED if tool_gaps else StopReason.EVIDENCE_UNVERIFIED

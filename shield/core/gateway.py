@@ -387,6 +387,8 @@ class Gateway:
     def _check13_log_result(self, c: _Call, raw_hash: str) -> None:
         payload = {"case_id": c.case_id, "order_id": c.order_id, "tool": c.tool,
                    "raw_hash": raw_hash}
+        if c.order is not None:  # lets trusted code verify a worker's tool_log (fix 1)
+            payload["args_hash"] = c.args_hash
         try:
             self._log.append(EventType.TOOL_RESULT, c.actor, payload, self._lp.policy_hash)
         except AuditWriteError:

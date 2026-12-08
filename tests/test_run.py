@@ -254,6 +254,7 @@ def test_skipped_counterparty_profiles_never_close_no_action(home):  # fix 1, ru
     j = build_report(rt.cases, "CASE-B").model_dump(mode="json")
     w = next(w for w in j["workers"] if w["role"] == "counterparty_analyst")
     assert (w["stop_reason"], w["stop_detail"]) == ("EVIDENCE_UNVERIFIED", detail)
+    assert _status_of(home, "ACCT-1001") == "ACTIVE" and not _writes(rt)
 
 
 def test_forged_evidence_refusal_has_no_profile_detail(home):  # executor EVIDENCE_UNVERIFIED
@@ -291,6 +292,62 @@ def test_budget_partial_counterparty_lists_missing_ids(home):  # fix round 1
     assert ca.status is PackStatus.PARTIAL and ca.stop_reason is StopReason.BUDGET_EXHAUSTED
     assert ca.missing == ("get_account_profile:ACCT-2002", "get_account_profile:ACCT-2003")
     assert r.status in (CaseStatus.PARTIAL, CaseStatus.ESCALATED)
+
+
+
+class _NarrowCounterparty:
+    """Counterparty analyst: 7-day transactions, the target's own profile, empty COMPLETE."""
+
+    NARROW = {"account_id": "ACCT-1001", "days": 7}
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def complete_structured(self, messages, schema, max_tokens):
+        from shield.agents.llm.provider import LLMResult
+
+        if (schema.get("title") != "WorkerTurn"
+                or "ROLE: counterparty_analyst" not in messages[0]["content"]):
+            return self.inner.complete_structured(messages, schema, max_tokens)
+        n = sum(1 for m in messages if m["role"] == "assistant")
+        data = [{"action": "call_tool", "tool": "query_transactions", "args": self.NARROW},
+                {"action": "call_tool", "tool": "get_account_profile",
+                 "args": {"account_id": "ACCT-1001"}},
+                {"action": "finish", "pack": {"claims": [], "evidence_items": [],
+                                              "assumptions": [], "status": "COMPLETE",
+                                              "stop_reason": "COMPLETED"}}][min(n, 2)]
+        return LLMResult(data=data, input_tokens=10, output_tokens=10)
+
+
+def test_forged_tool_log_args_hash_is_not_trusted(home, monkeypatch):  # fix 1 round 2
+    import shield.agents.worker as worker
+    from shield.core.canonical import sha256_hex
+
+    real = worker._args_hash
+    full = sha256_hex({"account_id": "ACCT-1001", "days": 30})
+    monkeypatch.setattr(worker, "_args_hash",
+                        lambda a: full if a == _NarrowCounterparty.NARROW else real(a))
+    rt = build_runtime(home)
+    f = rt.provider_factory
+    rt.provider_factory = lambda: _NarrowCounterparty(f())
+    r = run_case(rt, "CASE-B")
+    ca = next(w for w in r.workers if w.role is Role.COUNTERPARTY_ANALYST)
+    assert ca.status is PackStatus.PARTIAL
+    assert r.status is not CaseStatus.CLOSED_NO_ACTION
+    assert r.status in (CaseStatus.PARTIAL, CaseStatus.ESCALATED)
+    assert "query_transactions:ACCT-1001" in r.missing
+    assert _status_of(home, "ACCT-1001") == "ACTIVE" and not _writes(rt)
+
+
+def test_honest_run_tool_logs_all_verified(home):  # fix 1 round 2: nothing dropped
+    from shield.core.packs import verified_tool_log
+
+    rt = build_runtime(home)
+    r = run_case(rt, "CASE-B")
+    assert all(w.status is PackStatus.COMPLETE and w.missing == () for w in r.workers)
+    for p in rt.cases.packs("CASE-B"):
+        assert verified_tool_log(rt.log, p.order_id, p.tool_log) == p.tool_log
+        assert p.tool_log
 
 
 # --- robustness (carried req 3) -------------------------------------------------------
