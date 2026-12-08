@@ -62,7 +62,10 @@ def test_readme_d6_and_live_status():
     text = " ".join(_text(README).split())
     assert "agents widen and organise the investigation" in text
     assert "deterministic checks gate the action" in text
-    assert "live mode is not yet available" in text.lower()
+    # Task 21: live mode is built; the README says how to configure it and not to commit .env
+    for s in ("SHIELD_LLM_PROVIDER=gemini", "SHIELD_LLM_MODEL", "GEMINI_API_KEY",
+              ".env", "never commit", "--mode live"):
+        assert s in text, s
     assert "docs/limitations.md" in text
 
 

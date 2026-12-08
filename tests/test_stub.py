@@ -206,7 +206,7 @@ def test_proposal_fabricate_and_additional_roles(case_clients, blobs, policy):
 def test_make_provider(policy):
     th = policy.actions["freeze"].threshold
     assert isinstance(make_provider("stub", threshold=th), StubProvider)
-    with pytest.raises(ValueError, match="live"):
+    with pytest.raises(RuntimeError, match="SHIELD_LLM_PROVIDER"):  # Task 21: unconfigured
         make_provider("live", threshold=th)
     with pytest.raises(ValueError):
         make_provider("other", threshold=th)

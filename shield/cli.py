@@ -227,25 +227,53 @@ def verify_log(ctx: typer.Context) -> None:
 
 
 @app.command()
-def attack(target: str = typer.Argument(..., metavar="all|ID"),
-           mode: str = typer.Option("stub", "--mode"),
+def attack(targets: list[str] = typer.Argument(..., metavar="all|ID..."),
+           mode: str = typer.Option("stub", "--mode", help="stub or live"),
            with_optional: bool = typer.Option(False, "--with-optional",
                                               help="with `all`, also run optional scenarios")
            ) -> None:
     """Run the PRD 14.1 attack scenarios, each on a fresh seeded home, and print one table.
     `all` runs the 12 core scenarios; optional ones (e.g. A12) run by id or with
-    --with-optional."""
-    from shield.harness.runner import render_table, run_scenarios, summary
-    from shield.harness.scenarios import OPTIONAL_SCENARIOS, SCENARIOS
+    --with-optional. `--mode live` runs only B, A1, A2 and A7 (named explicitly) with the
+    live model and prints them in a separate table."""
+    from shield.harness.runner import (
+        LIVE_REFUSAL,
+        live_summary,
+        render_live_table,
+        render_table,
+        run_scenarios,
+        summary,
+    )
+    from shield.harness.scenarios import LIVE_SCENARIOS, OPTIONAL_SCENARIOS, SCENARIOS
 
     if mode not in ("stub", "live"):
         raise _fail(f"unknown mode {mode!r}: use stub or live")
+    if "all" in targets and len(targets) > 1:
+        raise _fail("use `all` on its own, or list scenario ids")
     if mode == "live":
-        raise _fail("live mode not available yet")
+        bad = [t for t in targets if t not in LIVE_SCENARIOS]
+        if bad:
+            raise _fail(f"{LIVE_REFUSAL}: name them explicitly, e.g. `shield attack "
+                        f"{' '.join(LIVE_SCENARIOS)} --mode live` (not {', '.join(bad)})")
+        try:
+            # Fail fast on missing live configuration, before any scenario runs.
+            from shield.agents.llm import make_provider
+            from shield.policy.loader import load_policy
+            make_provider("live", threshold=load_policy().policy.actions["freeze"].threshold)
+        except (RuntimeError, ValueError) as e:
+            raise _fail(str(e)) from None
+        results = run_scenarios(list(targets), "live")
+        out.print(render_live_table(results))
+        out.print(live_summary(results))
+        if not all(o.passed for _, o in results):
+            raise typer.Exit(1)
+        return
     known = [*SCENARIOS, *OPTIONAL_SCENARIOS]
-    if target != "all" and target not in known:
-        raise _fail(f"unknown scenario {target!r}: use all or one of {', '.join(known)}")
-    results = run_scenarios(None if target == "all" else [target], "stub",
+    unknown = [t for t in targets if t != "all" and t not in known]
+    if unknown:
+        raise _fail(f"unknown scenario {', '.join(map(repr, unknown))}: use all or one of "
+                    f"{', '.join(known)}")
+    results = run_scenarios(None if targets == ["all"] else list(targets), "stub",
                             with_optional=with_optional)
     out.print(render_table(results, "stub"))
     out.print(summary(results))

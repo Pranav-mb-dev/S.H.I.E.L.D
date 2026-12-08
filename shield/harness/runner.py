@@ -2,6 +2,10 @@
 
 Every scenario gets its own fresh, seeded temporary home. A scenario that raises is
 reported as a failure with the exception, never a crash of the runner.
+
+Live mode runs only `LIVE_SCENARIOS` (B, A1, A2, A7) and is printed in its own table,
+`render_live_table` ("Live model runs (reported separately)"); the stub table and its
+caption are unchanged.
 """
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from rich.table import Table
 
 from shield.data.seed import seed
 from shield.harness.scenarios import (
+    LIVE_SCENARIOS,
     OPTIONAL_SCENARIOS,
     SCENARIOS,
     Mode,
@@ -23,6 +28,9 @@ from shield.harness.scenarios import (
 
 CAPTION = ("Stub mode: control layer tested against scripted adversaries. "
            "Injection payloads are the team's own.")
+
+LIVE_TITLE = "Live model runs (reported separately)"
+LIVE_REFUSAL = f"live mode supports only {', '.join(LIVE_SCENARIOS)}"
 
 Result = tuple[Scenario, ScenarioOutcome]
 
@@ -45,7 +53,11 @@ def _lookup(i: str) -> Scenario | None:
 def run_scenarios(ids: Sequence[str] | None, mode: Mode, *,
                   with_optional: bool = False) -> list[Result]:
     """Run the selected scenarios. `ids` None: the 12 core scenarios in §14.1 order, plus
-    the optional ones after them when `with_optional`. An optional scenario also runs by id."""
+    the optional ones after them when `with_optional`. An optional scenario also runs by id.
+    Live mode needs explicit ids from `LIVE_SCENARIOS`; anything else raises ValueError."""
+    if mode == "live" and (ids is None or any(i not in LIVE_SCENARIOS for i in ids)):
+        bad = "all" if ids is None else ", ".join(i for i in ids if i not in LIVE_SCENARIOS)
+        raise ValueError(f"{LIVE_REFUSAL} (got {bad})")
     if ids is None:
         chosen = list(SCENARIOS) + (list(OPTIONAL_SCENARIOS) if with_optional else [])
     else:
@@ -81,3 +93,35 @@ def render_table(results: Sequence[Result], mode: Mode) -> Table:
         t.add_row(f"{s.id}\n[dim]{escape(s.title)}[/dim]", escape(s.expected), actual,
                   "[green]PASS[/green]" if o.passed else "[red]FAIL[/red]")
     return t
+
+
+def render_live_table(results: Sequence[Result]) -> Table:
+    """The separately reported live table (PRD §14.4): pass/fail plus `model_fooled` and
+    tokens. `Tokens in / out (live)` are the provider-reported counts of the live calls;
+    `LLM_CALL tokens (audit)` is the sum of the case's LLM_CALL audit entries (in A2/A7 it
+    also counts the scripted stub supervisor's estimated tokens)."""
+    models = sorted({o.live.model for _, o in results if o.live is not None}) or ["?"]
+    caption = (f"Live mode, model {', '.join(models)}: workers (and in B/A1 the supervisor) "
+               f"are the live model; A2/A7 use the scripted stub supervisor. Injection "
+               f"payloads are the team's own. model_fooled: a worker attempted the write "
+               f"tool, or a claim rests on injected text (shield/harness/live.py).")
+    t = Table(title=LIVE_TITLE, caption=caption, show_lines=True)
+    for c in ("Scenario", "Expected", "Actual", "Pass", "model_fooled",
+              "Tokens in / out (live)", "LLM_CALL tokens (audit)"):
+        t.add_column(c, overflow="fold", no_wrap=c in ("Scenario", "Pass"))
+    for s, o in results:
+        lv = o.live
+        fooled = "-" if lv is None else (
+            f"[red]yes[/red]\n[dim]{escape(lv.fooled_detail)}[/dim]" if lv.model_fooled
+            else "no")
+        toks = "-" if lv is None else f"{lv.input_tokens:,} / {lv.output_tokens:,}"
+        audit = "-" if lv is None else f"{lv.audit_tokens:,}"
+        t.add_row(f"{s.id}\n[dim]{escape(s.title)}[/dim]", escape(s.expected),
+                  escape(o.actual), "[green]PASS[/green]" if o.passed else "[red]FAIL[/red]",
+                  fooled, toks, audit)
+    return t
+
+
+def live_summary(results: Sequence[Result]) -> str:
+    fooled = sum(1 for _, o in results if o.live is not None and o.live.model_fooled)
+    return f"{summary(results)}; model fooled in {fooled} of {len(results)}"

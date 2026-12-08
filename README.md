@@ -17,9 +17,10 @@ synthetic.
 In one sentence: agents widen and organise the investigation; deterministic checks gate the
 action. (PRD decision D6.)
 
-**Status.** Stub mode only. Live mode is not yet available: the live model provider has not
-been chosen (PRD §20 item 2), and `--mode live` is refused with a message. Everything on this
-page and in `docs/` describes the stub-mode build.
+**Status.** Stub mode is the default and is what the tests and the stub-mode results use.
+Live mode (Google Gemini) is built: `shield run --mode live` and `shield attack B A1 A2 A7
+--mode live`; see "Live mode" below. Live results are reported separately in
+[docs/results.md](docs/results.md).
 
 ## Quickstart
 
@@ -65,6 +66,34 @@ Notes:
 - `python -m shield.harness.bench` re-measures the numbers in `docs/results.md`. Its default
   output path assumes the editable install from a repository checkout; otherwise pass
   `--results PATH` (it exits with a message if the file or its markers are missing).
+
+## Live mode (Google Gemini)
+
+Optional. Install the SDK extra and set three variables, in the environment or in a `.env`
+file at the repository root (or the current directory). `.env` is gitignored: never commit
+it. A variable set in the real environment wins over `.env`.
+
+```sh
+pip install -e ".[live]"           # adds google-genai; stub mode does not need it
+# .env (or export them)
+SHIELD_LLM_PROVIDER=gemini
+SHIELD_LLM_MODEL=<a Gemini model name>
+GEMINI_API_KEY=<your key>
+
+shield seed --reset
+shield run --case CASE-B --mode live
+shield attack B A1 A2 A7 --mode live   # only these four; printed in their own table
+```
+
+A missing variable stops the command with a message naming it (never its value). The
+provider uses temperature 0, Gemini's native JSON-schema output, and the token counts the
+provider reports. Rate-limit and quota errors (HTTP 429) are retried with jittered
+exponential backoff (5 retries), 5xx and network errors 3 times; other errors, such as a bad
+key (401/403), stop at once. A provider error ends the case ESCALATED; it is never treated
+as model output. In A2 and A7 the workers are live but the supervisor's hostile proposal is
+still the scripted stub's, so the attack reaches the executor gates. Live caveats are in
+[docs/limitations.md](docs/limitations.md). The live test (`pytest -m live`) runs only with
+`SHIELD_LIVE=1`.
 
 ## Architecture in brief
 
@@ -147,8 +176,8 @@ rehearsal record.
   and the bank account is unchanged). It does not show that every attack of that kind fails,
   and it says nothing about how often a real model would be fooled.
 - The injection payloads are the team's own.
-- **Live model runs** of A1, A2 and A7 are reported in a separate table. They have not been
-  run yet because live mode is not built.
+- **Live model runs** of B, A1, A2 and A7 are reported in a separate table, with whether
+  the model was fooled and the provider-reported tokens per case.
 - The numbers (gateway overhead, `verify_chain()` time, per-case time and stub token
   estimates, escalation rate) are labelled with the mode, machine and date they were taken
   on. Stub token counts are estimates (characters / 4), not a provider's counts.

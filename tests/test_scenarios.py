@@ -93,9 +93,11 @@ def test_cli_unknown_id():
     assert "Traceback" not in r.output
 
 
-def test_cli_live_not_available():
-    r = _inv("all", "--mode", "live")
-    assert r.exit_code == 1 and "live mode not available yet" in r.output
+def test_cli_live_refuses_all_and_unsupported_ids():  # Task 21: live runs B, A1, A2, A7 only
+    for args in (("all", "--mode", "live"), ("A3", "--mode", "live")):
+        r = _inv(*args)
+        assert r.exit_code == 1 and "live mode supports only B, A1, A2, A7" in r.output
+        assert "Traceback" not in r.output
 
 
 def test_a8_fails_without_the_dropped_response(monkeypatch):

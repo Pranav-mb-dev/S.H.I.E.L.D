@@ -463,8 +463,8 @@ def test_build_runtime_requires_seed(home, missing):
         build_runtime(home)
 
 
-def test_live_mode_not_available(home):
-    with pytest.raises(ValueError, match="live"):
+def test_live_mode_unconfigured_fails_fast(home):  # Task 21: live built, needs config
+    with pytest.raises(RuntimeError, match="SHIELD_LLM_PROVIDER"):
         build_runtime(home, mode="live")
 
 

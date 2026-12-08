@@ -11,6 +11,7 @@ dependencies = ["pydantic>=2.6", "pyyaml", "typer", "rich", "cryptography"]
 [project.optional-dependencies]
 dev = ["pytest"]
 p2 = ["hypothesis"]
+live = ["google-genai>=3.8,<4"]
 
 [project.scripts]
 shield = "shield.cli:app"
@@ -20,6 +21,7 @@ include = ["shield*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["live: makes a real LLM call; skipped unless SHIELD_LIVE=1 and the key are set"]
 
 [tool.setuptools.package-data]
 "shield.policy" = ["policy.yaml"]

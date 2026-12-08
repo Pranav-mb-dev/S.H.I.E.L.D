@@ -551,3 +551,18 @@ def case_clients(gw, orders, order_registry, lp, clock):
         return {o.worker_role: gw.client_for(o) for o in made[case_id]}
 
     return get
+
+
+# --- live mode isolation (Task 21) --------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _no_live_config(request, monkeypatch):
+    """No test reaches a real model by accident: the live env vars are removed and no
+    `.env` file is read, except in tests marked `live` (which also need SHIELD_LIVE=1)."""
+    if request.node.get_closest_marker("live"):
+        return
+    for v in ("SHIELD_LLM_PROVIDER", "SHIELD_LLM_MODEL", "GEMINI_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+    from shield.agents.llm import live
+    monkeypatch.setattr(live, "dotenv_dirs", lambda: [])
