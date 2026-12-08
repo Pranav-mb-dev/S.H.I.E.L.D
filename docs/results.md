@@ -99,6 +99,10 @@ message.
 
 ## Rehearsals
 
+Only Python 3.12.10 on Windows 11 has been exercised (measurements, test suite and
+rehearsals); the package declares Python 3.11 or newer, but 3.11 and other operating systems
+have not been tried.
+
 Two unattended rehearsals on 2026-12-08, this machine (Windows 11, Python 3.12.10), of
 commit `49d458b` (the last commit before these docs; this task changes no code under
 `shield/` other than adding `bench.py`). Each run: a fresh `git clone` into a temporary

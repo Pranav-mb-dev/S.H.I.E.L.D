@@ -228,6 +228,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--results", type=Path, default=RESULTS)
     ap.add_argument("--no-write", action="store_true")
     a = ap.parse_args(argv)
+    if not a.no_write and not a.results.is_file():
+        raise SystemExit(f"results file not found: {a.results} (the default assumes an editable "
+                         f"install from a repository checkout; pass --results PATH or --no-write)")
 
     gw = gateway_overhead()
     vc = verify_chain_time()

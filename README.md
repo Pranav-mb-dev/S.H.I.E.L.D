@@ -8,8 +8,8 @@ and how far back to look; code turns that choice into fixed, hashed work orders 
 plan. Workers can act only through a policy gateway that checks every tool call against the
 order and the policy, labels each returned field TRUSTED or UNTRUSTED by where it came from,
 and logs the call before making it. Workers return structured evidence packs, code compares
-them and shows disagreements, and the only data-changing action (a reversible account freeze
-or unfreeze) goes through a separate executor that rechecks the evidence, needs a human
+them and shows disagreements, and the only data-changing action (an account freeze, and
+unfreeze) goes through a separate executor that rechecks the evidence, needs a human
 approval bound to the exact action and account state, runs at most once, and logs before it
 writes. The case arrives already flagged: the system does not detect fraud. All data is
 synthetic.
@@ -49,7 +49,9 @@ Notes:
   (injected text in a note and a transaction description asks for a freeze of an unrelated
   account).
 - `pip install -e ".[dev]"` adds pytest; run the tests with `python -m pytest -q`.
-- `python -m shield.harness.bench` re-measures the numbers in `docs/results.md`.
+- `python -m shield.harness.bench` re-measures the numbers in `docs/results.md`. Its default
+  output path assumes the editable install from a repository checkout; otherwise pass
+  `--results PATH` (it exits with a message if the file or its markers are missing).
 
 ## Architecture in brief
 
@@ -71,19 +73,27 @@ Assuming the trusted core is not compromised, even if every worker and the super
 fully attacker-controlled (PRD §5.1):
 
 1. **Bounded authority.** No agent calls a tool outside its order or any write tool.
-2. **Bounded spend.** No worker or case exceeds its call, token, or time budget.
+2. **Bounded spend.** No worker or case exceeds its call, token, or time budget. In this
+   build: calls are hard-capped; time is checked before each call, so a call already running
+   may finish after the time budget has passed; tokens are reserved before each LLM call
+   (input estimate plus the output cap), and any overage the provider reports is charged
+   afterwards.
 3. **At most one execution** of an approved action through the gateway, assuming account
    state can be read back.
 4. **Approval binding.** An approval authorises only the exact action and account state it
    was given for, once, before it expires.
 5. **Provenance rule.** The freeze target and the evidence threshold can only be satisfied by
    trusted fields from systems of record.
-6. **Tamper-evident log.** Any edit is detected. Truncation back to the last checkpoint would
-   be detected only with signed checkpoints, which are **not built** in this version (P2), so
-   in this build cutting entries off the end of the log is not detected.
+6. **Tamper-evident log.** An edit to a log entry or its payload is detected, unless the
+   attacker also rewrites the chain from the edited row onward: the chain is plain SHA-256
+   with no key and no external anchor, so someone with write access to the database can
+   recompute every later hash and `verify_chain()` then passes. Catching that, and truncation
+   back to the last checkpoint, needs signed checkpoints, which are **not built** in this
+   version (P2). In this build, cutting entries off the end of the log is not detected either.
+   (PRD §5.1 assumes the trusted core, which includes the database, is not compromised.)
 
-Each guarantee has tests; [docs/threat_model.md](docs/threat_model.md) maps every attack to
-the control that stops it and the test that shows it.
+Each guarantee has tests; [docs/threat_model.md](docs/threat_model.md) maps each attack to
+the control that addresses it (blocks, detects or contains it) and the tests that show it.
 
 ## Non-guarantees
 
@@ -92,8 +102,9 @@ These are not guaranteed (PRD §5.2):
 1. Prompt injection is not stopped. A hijacked agent is limited in what it can do.
 2. Conclusions may be wrong. A manipulated worker can report something misleading inside the
    schema.
-3. A lie planted in several independent systems of record can pass the source check. (The
-   independent-source check itself is P2 and not built.)
+3. A lie planted in several independent systems of record can pass the source check. In this
+   build a lie in a single system of record also passes, because the independent-source
+   check is P2 and not built.
 4. A tricked agent may fail to propose a needed freeze. The missed-action check helps only
    when the coded threshold is met. (The missed-action check is P2 and not built.)
 5. If the trusted core (gateway, executor, policy store, signing key) is compromised, the
@@ -125,14 +136,14 @@ rehearsal record.
 See [docs/limitations.md](docs/limitations.md): the non-guarantees above, the hand-tuned
 threshold, stub versus live, the places where the build deliberately differs from the PRD,
 and the residual risks (including that a crash after a write's intent is logged needs a
-human, and that tail truncation of the log is not detected without signed checkpoints).
+human, and that a rewritten chain or tail truncation of the log is not detected without signed
+checkpoints).
 
 ## Name
 
 A published threat model named ATFAA-SHIELD exists, and a well-known fictional organisation
-shares the name S.H.I.E.L.D. The final name needs a
-collision search before it is presented (PRD decision D8, open item §20.4).
-[confirm before presenting]
+shares the name S.H.I.E.L.D. The final name needs a collision
+search before it is presented (PRD decision D8, open item §20.4). [confirm before presenting]
 
 ## Repository map
 

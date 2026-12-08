@@ -52,8 +52,8 @@ refused. The live runs of A1, A2 and A7 that PRD §14.4 asks for have not been d
 
 Missed-action check (FR-92, A15), independent-source check (FR-62, A14), property tests I2 to
 I4, signed checkpoints (FR-14, A12), optional scenarios A10, A11, A13, A16, canary account
-(X1), and the minimal web page. Guarantee 6 is therefore partial: edits are detected, tail
-truncation is not.
+(X1), and the minimal web page. Guarantee 6 is therefore partial: an edit is detected unless the
+attacker rewrites the chain from the edited row onward, and tail truncation is not detected.
 
 ## Where the build differs from the PRD
 
@@ -98,9 +98,11 @@ Each of these changes behaviour. Most make the build stricter.
   not compare the order's `policy_hash` with the loaded policy; policy changes are caught by
   check 7 instead.
 - **Extra internal tool `get_case`** (executor only) loads the case record as TRUSTED fields.
-- **Executor refusals and alarms escalate.** If the executor refuses a proposal, or any worker
-  call was denied, or a notes claim reports instructions in the notes, the case ends
-  ESCALATED, never CLOSED_NO_ACTION.
+- **Executor refusals and alarms escalate.** If the executor refuses a proposal, or a worker
+  call was denied with `DENIED` or `POLICY_TAMPERED`, or a notes claim reports instructions
+  in the notes, the case ends ESCALATED, never CLOSED_NO_ACTION. Other worker failures
+  (`BUDGET_EXHAUSTED`, `TIMEOUT`, `TOOL_FAILURE`, `MALFORMED_OUTPUT`) are not alarms: they
+  make the pack PARTIAL, and the case PARTIAL if nothing was proposed.
 - **LLM calls count toward the call budget**, as well as tool attempts and retries.
 - **Freeze target is limited to the case subject** (PRD decision D2).
 - **Timeouts.** A tool call that runs past its timeout is not interrupted; its result is
@@ -112,10 +114,13 @@ Each of these changes behaviour. Most make the build stricter.
 - **Prompt injection is not stopped, only contained.** A hijacked worker can still read what
   its order allows, make misleading claims inside the schema, and spend its budget. In the
   seeded cases this ends ESCALATED, which costs a human's time.
-- **Tail truncation of the audit log is not detected.** `verify_chain()` detects an edited or
-  missing entry in the middle and a changed payload, but entries removed from the end leave a
-  valid shorter chain. Signed checkpoints (P2) would close this back to the last checkpoint;
-  they are not built.
+- **Chain rewrite and tail truncation of the audit log are not detected.** `verify_chain()`
+  detects an edited or missing entry in the middle and a changed payload, unless the attacker
+  rewrites the chain from the edited row onward: the hashes are plain SHA-256 with no key and
+  no external anchor, so anyone with write access to `core.db` can recompute every later
+  entry hash. Entries removed from the end also leave a valid shorter chain. Signed
+  checkpoints (P2) would catch both back to the last checkpoint; they are not built. PRD
+  §5.1 assumes the trusted core, including its database, is not compromised.
 - **A crash after INTENT requires a human** (see above). This is deliberate: an automatic
   retry from another call could cause a second write.
 - **Only the audit log is hash-chained.** The idempotency, approval, case and order tables in
