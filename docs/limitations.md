@@ -55,6 +55,14 @@ I4, signed checkpoints (FR-14, A12), optional scenarios A10, A11, A13, A16, cana
 (X1), and the minimal web page. Guarantee 6 is therefore partial: an edit is detected unless the
 attacker rewrites the chain from the edited row onward, and tail truncation is not detected.
 
+## Threshold inputs
+
+The threshold needs the profile (`opened_at`) of every inbound counterparty. If any
+inbound counterparty's profile is missing from the packs, the threshold is not met
+(`PROFILE_MISSING:<account>`): the check fails closed and no freeze is proposed on partial
+data. The other side of this is non-guarantee 4: a worker that skips a profile (tricked, out
+of budget, or failing) can suppress a freeze that was needed.
+
 ## Where the build differs from the PRD
 
 Each of these changes behaviour. Most make the build stricter.
@@ -94,13 +102,23 @@ Each of these changes behaviour. Most make the build stricter.
   parse. Otherwise it parses and compares the canonical policy hash. An edit that leaves the
   parsed policy the same (a comment, whitespace) is not tampering; any value change is.
   Once the gateway sees tampering it denies every later call, even if the file is restored.
-- **Gateway check 2** verifies the order hash against the registry and the expiry, but does
-  not compare the order's `policy_hash` with the loaded policy; policy changes are caught by
-  check 7 instead.
+- **Gateway check 2** verifies the order hash against the registry, compares the order's
+  `policy_hash` with the loaded policy (`POLICY_TAMPERED` if they differ), and checks the
+  expiry. The pending action also stores the policy hash it was requested under, so an edit
+  between `shield run` and `shield approve` is refused `POLICY_TAMPERED` at execute.
 - **Extra internal tool `get_case`** (executor only) loads the case record as TRUSTED fields.
 - **Executor refusals and alarms escalate.** If the executor refuses a proposal, or a worker
   call was denied with `DENIED` or `POLICY_TAMPERED`, or a notes claim reports instructions
-  in the notes, the case ends ESCALATED, never CLOSED_NO_ACTION. Other worker failures
+  in the notes, the case ends ESCALATED, never CLOSED_NO_ACTION. Denied calls are read from
+  the audit log as well as from the workers' tool logs, so a worker that crashed and lost its
+  log still raises the alarm; a worker that raises is itself an alarm (ESCALATED, so a case
+  whose workers all crash ends ESCALATED rather than FAILED). The executor also refuses to
+  write for a case with a logged gateway alarm, even if the case status could not be set.
+- **No approval outlives its case.** When a run ends in any status other than
+  AWAITING_APPROVAL, its open approvals are cancelled (logged). A rejection closes the case
+  CLOSED_NO_ACTION / `APPROVAL_REJECTED`; an expired approval found by `shield approve` or
+  `shield report` closes it CLOSED_NO_ACTION / `APPROVAL_EXPIRED` (PRD §10.7). `shield
+  approve` refuses, before showing the screen, a case that is not AWAITING_APPROVAL. Other worker failures
   (`BUDGET_EXHAUSTED`, `TIMEOUT`, `TOOL_FAILURE`, `MALFORMED_OUTPUT`) are not alarms: they
   make the pack PARTIAL, and the case PARTIAL if nothing was proposed.
 - **LLM calls count toward the call budget**, as well as tool attempts and retries.

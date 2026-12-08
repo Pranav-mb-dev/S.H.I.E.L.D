@@ -162,17 +162,24 @@ system does not retry it automatically.
    trust and excerpt (TRUSTED fields only), renumbers item IDs, assigns claim IDs, requires
    every claim's subject to be the order's target, flags claims with only UNTRUSTED support,
    and sets the status (COMPLETE, PARTIAL with a missing list, or FAILED). A worker that
-   crashes yields a FAILED pack.
+   crashes yields a FAILED pack, and the crash is an alarm (the case escalates).
 5. The comparator groups claims by subject and predicate and reports conflicts (`COMPARISON`).
 6. If there is no conflict, the supervisor sees the packs (without excerpts) and the
    comparison, and drafts a proposal. Extra roles it asks for are refused by the locked
    registry. Its summary is stored but never passed on. If every pack is COMPLETE and the
    action is not "none", the executor's `submit` runs.
 7. The outcome is decided by code (PRD §10.7): a conflict, or an alarm (a worker call denied
-   with `DENIED` or `POLICY_TAMPERED`, or a `NOTES_CONTAIN_INSTRUCTIONS = TRUE` claim), or an
-   executor refusal, ends ESCALATED; otherwise PARTIAL, CLOSED_NO_ACTION, or
-   AWAITING_APPROVAL. A `STOP` entry is logged and the report is printed.
+   with `DENIED` or `POLICY_TAMPERED`, read from the audit log as well as the packs, a worker
+   that crashed, or a `NOTES_CONTAIN_INSTRUCTIONS = TRUE` claim), or an executor refusal,
+   ends ESCALATED; otherwise PARTIAL, CLOSED_NO_ACTION, or AWAITING_APPROVAL. Any case that
+   does not end AWAITING_APPROVAL has its open approvals cancelled. A `STOP` entry is logged
+   and the report is printed.
 
-`shield approve` shows the approval screen (all record text escaped and stripped of control
-characters), records the decision, and on approval calls `execute`. `shield verify-log`
+`shield approve` first refuses a case that is not AWAITING_APPROVAL, an expired approval
+(closing the case CLOSED_NO_ACTION / `APPROVAL_EXPIRED`), a pending action that does not match
+the open approval, and an approver who opened the case. It then shows the approval screen
+(case status and stop reasons first; all record text escaped and stripped of control
+characters), records the decision, closes a rejected case CLOSED_NO_ACTION /
+`APPROVAL_REJECTED`, and on approval calls `execute`, exiting 1 if that is refused or
+escalated. `shield verify-log`
 walks the hash chain.

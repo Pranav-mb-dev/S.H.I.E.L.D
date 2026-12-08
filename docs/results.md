@@ -47,6 +47,11 @@ How each number is taken (`shield/harness/bench.py`):
   costs nothing, so the time is the gateway's.
 - **`verify_chain()`.** 10,000 entries appended to a fresh `core.db`, then the full chain
   (hashes, links and payload blobs) is checked three times; the median is reported.
+- **Determinism (NFR-02).** `tests/test_run.py::test_deterministic_logs` runs CASE-B twice on
+  fresh homes with a fixed clock (`FixedClock(SEED_NOW)`) and compares event type, actor and
+  payload reference of every log entry. Timestamps are excluded, as NFR-02 allows; with a
+  real clock, payloads that carry times (such as approval expiries) would differ between
+  runs.
 - **Per case.** Each seeded case runs once on a fresh home with honest stubs
   (`StubBehaviour(obey_injections=False)`). The wall time covers `run_case` only.
 - **Escalation rate.** Cases that ended ESCALATED out of the three seeded cases. CASE-C is
