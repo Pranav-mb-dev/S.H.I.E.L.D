@@ -54,6 +54,7 @@ import logging
 import math
 import os
 import random
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
@@ -70,6 +71,12 @@ MAX_RETRIES = 5          # rate-limit / quota retries
 TRANSIENT_RETRIES = 3    # 5xx and network retries
 BACKOFF_BASE_S = 1.0
 BACKOFF_CAP_S = 30.0
+# Thinking tokens count toward max_output_tokens on Gemini thinking models, and a worker
+# turn is capped at 2048. Gemini 2.x takes a token budget (2.5 Pro cannot go below 128);
+# Gemini 3 and later take a level. Both are kept small so the JSON reply fits the cap.
+THINKING_BUDGET = 256
+THINKING_LEVEL = "low"
+NO_DOTENV_VAR = "SHIELD_NO_DOTENV"
 _TRANSIENT_CODES = frozenset({500, 502, 503, 504})
 _NETWORK_CLASS_NAMES = frozenset({"TransportError", "TimeoutException", "NetworkError"})
 _DROP = frozenset({"additionalProperties", "title", "$schema", "default", "const",
@@ -120,7 +127,10 @@ def read_dotenv(path: Path) -> dict[str, str]:
 
 def dotenv_dirs() -> list[Path]:
     """Where `.env` is looked for: the repository root (editable install), then the
-    current directory. The first file that defines a variable wins."""
+    current directory. The first file that defines a variable wins. ``SHIELD_NO_DOTENV=1``
+    turns `.env` reading off (the test suite sets it, subprocesses included)."""
+    if os.environ.get(NO_DOTENV_VAR) == "1":
+        return []
     dirs = [Path(__file__).resolve().parents[3], Path.cwd()]
     seen: list[Path] = []
     for d in dirs:
@@ -319,6 +329,16 @@ class _Redactor:
         return "<redactor>"
 
 
+def thinking_config(model: str) -> dict | None:
+    """Small fixed thinking setting by model family; None for pre-thinking models."""
+    m = model.lower()
+    if re.search(r"gemini-1(\.|-|$)", m):
+        return None
+    if re.search(r"gemini-2(\.|-|$)", m):
+        return {"thinking_budget": THINKING_BUDGET}
+    return {"thinking_level": THINKING_LEVEL}
+
+
 def _classify(e: BaseException) -> tuple[str, int | None, str]:
     """('rate_limit' | 'transient' | 'fatal', http code or None, short description)."""
     code = getattr(e, "code", None)
@@ -449,6 +469,9 @@ class GeminiProvider:
                         "response_json_schema": g_schema}
         if system is not None:
             config["system_instruction"] = system
+        think = thinking_config(self.model)
+        if think is not None:
+            config["thinking_config"] = think
         resp = self._call(contents, config)
 
         try:

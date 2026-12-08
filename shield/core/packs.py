@@ -7,6 +7,7 @@ claim ids, and computes status and the missing list (FR-55, FR-56, PRD §10.5).
 """
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any
 
 from pydantic import Field, ValidationError
@@ -104,12 +105,28 @@ def _verify_item(d: DraftItem, new_id: str, tool_log: tuple[ToolLogEntry, ...], 
     )
 
 
+_LOC_SAFE = re.compile(r"[^A-Za-z0-9_]")
+
+
+def _schema_errors(e: ValidationError, limit: int = 3) -> str:
+    """Repair text naming each failing field and pydantic's reason, e.g.
+    ``claims.0.predicate: Input should be 'NEW_COUNTERPARTIES', ...``. Field names are
+    sanitised (model-chosen keys can appear in `loc`) and the input value is never echoed."""
+    parts = []
+    for err in e.errors()[:limit]:
+        loc = ".".join(_LOC_SAFE.sub("_", str(x))[:40] for x in err.get("loc", ())) or "pack"
+        msg = str(err.get("msg", "invalid"))[:300]
+        parts.append(f"{loc}: {msg}")
+    more = e.error_count() - len(parts)
+    return "; ".join(parts) + (f"; and {more} more error(s)" if more > 0 else "")
+
+
 def validate_pack(raw: dict, order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
                   blobs: BlobStore, policy: Policy) -> EvidencePack:
     try:
         draft = PackDraft.model_validate(raw)
     except ValidationError as e:
-        raise PackInvalid(f"schema: {e.error_count()} error(s)") from e
+        raise PackInvalid(f"schema: {_schema_errors(e)}") from e
     except Exception as e:
         raise PackInvalid(f"schema: {type(e).__name__}") from e
 

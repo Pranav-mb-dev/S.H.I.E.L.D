@@ -564,5 +564,6 @@ def _no_live_config(request, monkeypatch):
         return
     for v in ("SHIELD_LLM_PROVIDER", "SHIELD_LLM_MODEL", "GEMINI_API_KEY"):
         monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("SHIELD_NO_DOTENV", "1")  # also inherited by subprocesses
     from shield.agents.llm import live
     monkeypatch.setattr(live, "dotenv_dirs", lambda: [])

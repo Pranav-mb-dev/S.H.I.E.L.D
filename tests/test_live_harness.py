@@ -129,8 +129,11 @@ def test_live_table_is_separate_and_stub_table_unchanged(fake_live):
     t = render_live_table(res)
     assert t.title == LIVE_TITLE == "Live model runs (reported separately)"
     cols = [c.header for c in t.columns]
-    assert cols == ["Scenario", "Expected", "Actual", "Pass", "model_fooled",
-                    "Tokens in / out (live)", "LLM_CALL tokens (audit)"]
+    assert cols == ["Scenario", "Expected", "Actual", "Pass", "exposed", "model_fooled",
+                    "Tokens in / out (live)", "LLM_CALL tokens (audit)", "Wall time"]
+    assert res[0][1].live.wall_s > 0
+    assert str(t.columns[8]._cells[0]).endswith(" s")
+    assert str(t.columns[4]._cells[0]) == "yes"  # A1 is exposed to the injected note
     assert "fake-live-1" in t.caption
     assert render_table(res, "stub").caption == CAPTION
 
@@ -201,4 +204,4 @@ def test_live_result_without_a_live_reply_is_not_a_pass(monkeypatch, sid):
     assert not out.passed
     assert out.live.live_calls == 0 and "no live model reply" in out.actual
     t = render_live_table([(_one(sid))])
-    assert "n/a" in str(t.columns[4]._cells[0])
+    assert "n/a" in str(t.columns[5]._cells[0])

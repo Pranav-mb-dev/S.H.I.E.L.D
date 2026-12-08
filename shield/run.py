@@ -99,7 +99,9 @@ def _run_one(rt: Runtime, order: WorkOrder, inner: LLMProvider,
         def validate(raw: dict, tool_log: tuple) -> EvidencePack:
             return validate_pack(raw, order, tool_log, blobs, policy)
 
-        pack = run_worker(order, client, llm, validate)
+        tool_args = {g.name: policy.tools[g.name].args for g in order.allowed_tools
+                     if g.name in policy.tools}
+        pack = run_worker(order, client, llm, validate, tool_args=tool_args)
         # Trusted recheck of every worker pack, including the worker loop's own
         # partial_pack/failed_pack (budget, timeout, malformed), which has no blob access:
         # code fills the missing list (e.g. skipped counterparty profiles). Idempotent for

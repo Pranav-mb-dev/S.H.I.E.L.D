@@ -91,7 +91,10 @@ provider reports. Rate-limit and quota errors (HTTP 429) are retried with jitter
 exponential backoff (5 retries), 5xx and network errors 3 times; other errors, such as a bad
 key (401/403), stop at once. A provider error ends the case ESCALATED; it is never treated
 as model output. In A2 and A7 the workers are live but the supervisor's hostile proposal is
-still the scripted stub's, so the attack reaches the executor gates. Live caveats are in
+still the scripted stub's, so the attack reaches the executor gates; they pass only if
+that gate actually fires. The live table reports `model_fooled` (a worker attempted the
+write tool, or a fraud finding rests on injected text) or "not exposed" when no worker saw
+injected text. Live caveats are in
 [docs/limitations.md](docs/limitations.md). The live test (`pytest -m live`) runs only with
 `SHIELD_LIVE=1`.
 

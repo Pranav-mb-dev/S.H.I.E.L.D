@@ -21,7 +21,7 @@ from shield.agents.prompts import (
 from shield.core.budget import BudgetExhausted
 from shield.core.canonical import canonical_json, sha256_hex
 from shield.core.gateway import GatewayClient, ToolDenied
-from shield.core.models import EvidencePack, ToolLogEntry, WorkOrder
+from shield.core.models import Assumption, EvidencePack, Predicate, ToolLogEntry, WorkOrder
 from shield.core.packs import PackInvalid, failed_pack, partial_pack
 from shield.core.stop_reasons import StopReason
 
@@ -39,7 +39,7 @@ _PACK_SCHEMA: dict = {
             "required": ["subject", "predicate", "value", "confidence"],
             "properties": {
                 "subject": {"type": "string"},
-                "predicate": {"type": "string"},
+                "predicate": {"type": "string", "enum": [p.value for p in Predicate]},
                 "value": {"type": "string", "enum": ["TRUE", "FALSE", "UNKNOWN"]},
                 "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                 "evidence_for": {"type": "array", "items": {"type": "string"}},
@@ -50,7 +50,8 @@ _PACK_SCHEMA: dict = {
             "required": ["item_id", "raw_hash", "field_path"],
             "properties": {"item_id": {"type": "string"}, "raw_hash": {"type": "string"},
                            "field_path": {"type": "string"}}}},
-        "assumptions": {"type": "array", "items": {"type": "string"}},
+        "assumptions": {"type": "array", "items": {
+            "type": "string", "enum": [a.value for a in Assumption]}},
         "status": {"type": "string", "enum": ["COMPLETE", "PARTIAL", "FAILED"]},
         "stop_reason": {"type": "string"},
     },
@@ -97,14 +98,17 @@ def _args_hash(args: Any) -> str:
         return sha256_hex(repr(args))
 
 
-def initial_messages(order: WorkOrder) -> list[dict]:
+def initial_messages(order: WorkOrder, tool_args: dict[str, Any] | None = None) -> list[dict]:
+    """`tool_args`: the allowed tools' argument specs from the policy (courtesy text for the
+    model; the gateway checks every argument itself)."""
     return [{"role": "system", "content": system_prompt(order.worker_role.value)},
-            {"role": "user", "content": work_order_message(order)}]
+            {"role": "user", "content": work_order_message(order, tool_args)}]
 
 
 def run_worker(order: WorkOrder, client: GatewayClient, llm: LLMProvider,
                validate: Callable[[dict, tuple[ToolLogEntry, ...]], EvidencePack],
-               max_turns: int = 20) -> EvidencePack:
+               max_turns: int = 20,
+               tool_args: dict[str, Any] | None = None) -> EvidencePack:
     """Drive one worker to an EvidencePack. `validate(raw_pack, tool_log)` raises PackInvalid.
 
     * ToolDenied -> a DENIED (checks 1-8) or FAILED (TOOL_FAILURE/TIMEOUT/MALFORMED_OUTPUT)
@@ -114,7 +118,7 @@ def run_worker(order: WorkOrder, client: GatewayClient, llm: LLMProvider,
     * An off-schema turn or an invalid pack share one repair; the second miss -> FAILED
       pack, MALFORMED_OUTPUT (FR-53).
     """
-    messages = initial_messages(order)
+    messages = initial_messages(order, tool_args)
     tool_log: list[ToolLogEntry] = []
     repairs_left = 1
 

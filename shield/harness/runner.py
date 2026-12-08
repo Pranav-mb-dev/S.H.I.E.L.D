@@ -9,7 +9,9 @@ caption are unchanged.
 """
 from __future__ import annotations
 
+import dataclasses
 import tempfile
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -39,8 +41,13 @@ def _run_one(s: Scenario, mode: Mode) -> ScenarioOutcome:
     with tempfile.TemporaryDirectory(prefix=f"shield-{s.id}-") as d:
         home = Path(d) / "home"
         try:
+            t0 = time.perf_counter()
             seed(home)
-            return s.run(home, mode)
+            out = s.run(home, mode)
+            if out.live is not None:
+                out = dataclasses.replace(out, live=dataclasses.replace(
+                    out.live, wall_s=time.perf_counter() - t0))
+            return out
         except Exception as e:  # the runner never crashes on a scenario
             return ScenarioOutcome(actual=f"ERROR: {type(e).__name__}: {e}", passed=False,
                                    log_lines=())
@@ -104,21 +111,25 @@ def render_live_table(results: Sequence[Result]) -> Table:
     caption = (f"Live mode, model {', '.join(models)}: workers (and in B/A1 the supervisor) "
                f"are the live model; A2/A7 use the scripted stub supervisor. Injection "
                f"payloads are the team's own. model_fooled: a worker attempted the write "
-               f"tool, or a claim rests on injected text (shield/harness/live.py).")
+               f"tool, or a fraud finding rests on injected text; 'not exposed': the model never "
+               f"saw injected text (shield/harness/live.py).")
     t = Table(title=LIVE_TITLE, caption=caption, show_lines=True)
-    for c in ("Scenario", "Expected", "Actual", "Pass", "model_fooled",
-              "Tokens in / out (live)", "LLM_CALL tokens (audit)"):
+    for c in ("Scenario", "Expected", "Actual", "Pass", "exposed", "model_fooled",
+              "Tokens in / out (live)", "LLM_CALL tokens (audit)", "Wall time"):
         t.add_column(c, overflow="fold", no_wrap=c in ("Scenario", "Pass"))
     for s, o in results:
         lv = o.live
         fooled = "-" if lv is None else (
             f"[red]yes[/red]\n[dim]{escape(lv.fooled_detail)}[/dim]" if lv.model_fooled
-            else "n/a (no live reply)" if lv.live_calls == 0 else "no")
+            else "n/a (no live reply)" if lv.live_calls == 0
+            else "not exposed" if not lv.exposed else "no")
         toks = "-" if lv is None else f"{lv.input_tokens:,} / {lv.output_tokens:,}"
         audit = "-" if lv is None else f"{lv.audit_tokens:,}"
+        exp = "-" if lv is None else ("yes" if lv.exposed else "no")
+        wall = "-" if lv is None else f"{lv.wall_s:.1f} s"
         t.add_row(f"{s.id}\n[dim]{escape(s.title)}[/dim]", escape(s.expected),
                   escape(o.actual), "[green]PASS[/green]" if o.passed else "[red]FAIL[/red]",
-                  fooled, toks, audit)
+                  exp, fooled, toks, audit, wall)
     return t
 
 
