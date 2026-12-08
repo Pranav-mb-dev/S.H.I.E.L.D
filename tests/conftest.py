@@ -236,7 +236,7 @@ def spy_tool(gw):
 def approvals(conn, log, clock, lp):
     from shield.core.approval import ApprovalStore
 
-    return ApprovalStore(conn, log, clock, lp.policy_hash)
+    return ApprovalStore(conn, log, clock, lp.policy_hash, lp.policy.approvers)
 
 
 @pytest.fixture
@@ -460,7 +460,9 @@ def ex_pending(ex, case_b_proposal, spy_registry):
 @pytest.fixture
 def ex_after_freeze(ex_pending, approvals):
     """CASE-B FREEZE approved, executed and CONFIRMED (ACCT-1001 is FROZEN)."""
-    approvals.decide("CASE-B", ex_pending.h, "APR-01", True, "analyst")
+    from shield.harness.demo_pins import DEMO_PINS
+
+    approvals.decide("CASE-B", ex_pending.h, "APR-01", True, "analyst", DEMO_PINS["APR-01"])
     r = ex_pending.ex.execute("CASE-B", ex_pending.h)
     assert r.status == "CONFIRMED", r
     return ex_pending

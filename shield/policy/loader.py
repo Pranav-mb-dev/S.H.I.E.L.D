@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from shield.core.canonical import sha256_bytes, sha256_hex
 from shield.core.models import Budget, Role, Tier, Trust, _Frozen
+from shield.core.pins import is_well_formed
 
 REQUIRED_TOOLS = {
     "query_transactions", "get_account_profile", "read_case_notes",
@@ -88,6 +89,8 @@ class Policy(_Frozen):
     actions: dict[Literal["freeze", "unfreeze"], ActionPolicy]
     idempotency: IdempotencyPolicy
     canary_accounts: tuple[str, ...] = ()
+    # approver id -> salted PBKDF2 PIN hash (shield.core.pins). Demo-level check only.
+    approvers: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -145,6 +148,12 @@ def _check(pol: Policy) -> None:
     for name in _NEVER_WORKER:
         if "worker" in pol.tools[name].callers:
             raise PolicyError(f"{name} must not be callable by workers")
+    for aid, stored in pol.approvers.items():
+        if not aid.strip():
+            raise PolicyError("approver id must be non-empty")
+        if not is_well_formed(stored):
+            raise PolicyError(f"approver {aid}: PIN hash is not a well-formed "
+                              f"pbkdf2_sha256 string")
 
 
 def load_policy(path: Path | None = None) -> LoadedPolicy:

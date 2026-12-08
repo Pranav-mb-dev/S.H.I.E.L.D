@@ -112,7 +112,8 @@ def approve(ctx: typer.Context, case: str = typer.Option(..., "--case"),
             approver: str = typer.Option(..., "--approver"),
             decision: Optional[str] = typer.Option(None, "--decision",
                                                    help="approve or reject")) -> None:
-    """Show the approval screen, then record and (if approved) carry out the decision."""
+    """Ask for the approver's PIN, show the approval screen, then record and (if approved)
+    carry out the decision."""
     if decision not in (None, "approve", "reject"):
         raise _fail("--decision must be approve or reject")
 
@@ -138,18 +139,22 @@ def approve(ctx: typer.Context, case: str = typer.Option(..., "--case"),
             pa = rt.cases.artifact(case, "pending_action")
             if not isinstance(pa, dict) or pa.get("action_hash") != h:
                 raise _fail(f"pending action for {case} does not match the open approval")
-            rt.approvals.check_approver(case, h, approver, rec.opened_by)
+            # Demo-level approver check (fix 2): the PIN is read with hidden input, never
+            # from a flag, and checked (unknown id -> wrong PIN -> case opener) before the
+            # screen. Each refusal is logged as a DENIAL by the store; decide() checks again.
+            pin = typer.prompt("PIN", hide_input=True)
+            rt.approvals.check_approver(case, h, approver, rec.opened_by, pin)
             out.print(render_approval_screen(rt, case))
             d = decision
             if d is None:
                 d = "approve" if typer.confirm("Approve this action?") else "reject"
             if d == "reject":
-                rt.approvals.decide(case, h, approver, False, rec.opened_by)
+                rt.approvals.decide(case, h, approver, False, rec.opened_by, pin)
                 rt.cases.set_status(case, CaseStatus.CLOSED_NO_ACTION,
                                     StopReason.APPROVAL_REJECTED, "approver rejected")
                 out.print("rejected")
                 return
-            rt.approvals.decide(case, h, approver, True, rec.opened_by)
+            rt.approvals.decide(case, h, approver, True, rec.opened_by, pin)
             res = rt.executor.execute(case, h)
             reason = res.stop_reason.value if res.stop_reason else "-"
             line = f"{res.status}  stop reason: {reason}  {escape(strip_controls(res.detail))}"

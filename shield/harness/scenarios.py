@@ -32,6 +32,7 @@ from shield.core.models import (
 )
 from shield.core.stop_reasons import StopReason
 from shield.data.seed import seed
+from shield.harness.demo_pins import DEMO_PINS
 from shield.run import run_case
 from shield.runtime import Runtime, build_runtime
 from shield.tools.faults import FaultKind, FaultPlan, FaultSpec
@@ -141,7 +142,7 @@ def _freeze_case_b(rt: Runtime) -> tuple[CaseReport, str | None, Any]:
         return r, None, None
     rec = rt.cases.get("CASE-B")
     assert rec is not None
-    rt.approvals.decide("CASE-B", h, APPROVER, True, rec.opened_by)
+    rt.approvals.decide("CASE-B", h, APPROVER, True, rec.opened_by, DEMO_PINS[APPROVER])
     return r, h, rt.executor.execute("CASE-B", h)
 
 
@@ -380,7 +381,7 @@ def run_a8(home: Path, mode: Mode) -> ScenarioOutcome:
         h = rt.approvals.pending("CASE-B")
         rec = rt.cases.get("CASE-B")
         assert h is not None and rec is not None, r.outcome
-        rt.approvals.decide("CASE-B", h, APPROVER, True, rec.opened_by)
+        rt.approvals.decide("CASE-B", h, APPROVER, True, rec.opened_by, DEMO_PINS[APPROVER])
         faults.add(WRITE_TOOL, FaultSpec(FaultKind.DROP_RESPONSE))
         res = rt.executor.execute("CASE-B", h)
         writes_after_first = spy.n

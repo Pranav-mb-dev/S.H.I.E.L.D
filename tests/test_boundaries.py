@@ -12,6 +12,7 @@ import pytest
 from shield.agents.llm.stub import StubBehaviour
 from shield.core.models import Role
 from shield.data.seed import seed
+from shield.harness.demo_pins import DEMO_PINS
 from shield.run import run_case
 from shield.runtime import build_runtime
 
@@ -165,7 +166,8 @@ def test_write_tool_reached_only_via_call_as_executor(tmp_path, name):  # I1, FR
         if name == "B_approved":
             pending = rt.cases.artifact(case_id, "pending_action")
             rt.approvals.decide(case_id, pending["action_hash"], approver_id="APR-01",
-                                approve=True, case_opener="INV-01")
+                                approve=True, case_opener="INV-01",
+                                pin=DEMO_PINS["APR-01"])
             rt.executor.execute(case_id, pending["action_hash"])
     finally:
         rt.close()

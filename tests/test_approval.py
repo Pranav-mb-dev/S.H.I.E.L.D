@@ -5,13 +5,15 @@ import pytest
 from shield.core.approval import ApprovalError, ApprovalStore, SelfApprovalError
 from shield.core.db import open_core_db
 from shield.core.stop_reasons import StopReason
+from shield.harness.demo_pins import DEMO_PINS
 
 H = "h" * 64
+PIN = DEMO_PINS["APR-01"]
 
 
 def _approved(a, h=H):
     a.request("CASE-B", h, 600)
-    a.decide("CASE-B", h, "SUP-1", True, "INV-01")
+    a.decide("CASE-B", h, "APR-01", True, "INV-01", PIN)
 
 
 def test_approve_then_consume_once_then_replay(approvals):
@@ -40,7 +42,7 @@ def test_expires_exactly_at_boundary(approvals, clock):
 
 def test_rejected(approvals):
     approvals.request("CASE-B", H, 600)
-    approvals.decide("CASE-B", H, "SUP-1", False, "INV-01")
+    approvals.decide("CASE-B", H, "APR-01", False, "INV-01", PIN)
     with pytest.raises(ApprovalError) as e:
         approvals.consume(H)
     assert e.value.stop_reason is StopReason.APPROVAL_REJECTED
@@ -56,7 +58,7 @@ def test_different_hash_mismatch(approvals):
 def test_self_approval_denied(approvals):
     approvals.request("CASE-B", H, 600)
     with pytest.raises(SelfApprovalError) as e:
-        approvals.decide("CASE-B", H, "INV-01", True, "INV-01")
+        approvals.decide("CASE-B", H, "INV-01", True, "INV-01", DEMO_PINS["INV-01"])
     assert e.value.stop_reason is StopReason.DENIED
     with pytest.raises(ApprovalError):
         approvals.consume(H)
@@ -66,15 +68,15 @@ def test_self_approval_denied(approvals):
 def test_decide_twice_unknown_expired(approvals, clock):
     _approved(approvals)
     with pytest.raises(ApprovalError) as e:
-        approvals.decide("CASE-B", H, "SUP-2", False, "INV-01")
+        approvals.decide("CASE-B", H, "APR-01", False, "INV-01", PIN)
     assert e.value.detail == "already decided"
     with pytest.raises(ApprovalError) as e:
-        approvals.decide("CASE-B", "z" * 64, "SUP-2", True, "INV-01")
+        approvals.decide("CASE-B", "z" * 64, "APR-01", True, "INV-01", PIN)
     assert e.value.stop_reason is StopReason.APPROVAL_MISMATCH
     approvals.request("CASE-B", "e" * 64, 10)
     clock.advance(10)
     with pytest.raises(ApprovalError) as e:
-        approvals.decide("CASE-B", "e" * 64, "SUP-2", True, "INV-01")
+        approvals.decide("CASE-B", "e" * 64, "APR-01", True, "INV-01", PIN)
     assert e.value.stop_reason is StopReason.APPROVAL_EXPIRED
 
 
@@ -98,7 +100,7 @@ def test_log_failure_changes_no_state(approvals, log, monkeypatch):
 
     monkeypatch.setattr(log, "append", boom)
     with pytest.raises(AuditWriteError):
-        approvals.decide("CASE-B", H, "SUP-1", True, "INV-01")
+        approvals.decide("CASE-B", H, "APR-01", True, "INV-01", PIN)
     monkeypatch.undo()
     assert approvals.pending("CASE-B") == H
     with pytest.raises(ApprovalError):
@@ -113,7 +115,8 @@ def test_concurrent_consume_exactly_one(tmp_path, clock, lp):
 
     def make():
         c = open_core_db(path)
-        return c, ApprovalStore(c, AuditLog(c, BlobStore(c), clock), clock, lp.policy_hash)
+        return c, ApprovalStore(c, AuditLog(c, BlobStore(c), clock), clock, lp.policy_hash,
+                                lp.policy.approvers)
 
     c0, s0 = make()
     _approved(s0)
@@ -143,13 +146,13 @@ def test_status_read_only(approvals, clock, log):
     approvals.request("CASE-B", H, 600)
     assert approvals.status(H) == "PENDING"
     n = len(log.entries())
-    approvals.decide("CASE-B", H, "SUP-1", True, "INV-01")
+    approvals.decide("CASE-B", H, "APR-01", True, "INV-01", PIN)
     assert approvals.status(H) == "APPROVED"
     approvals.consume(H)
     assert approvals.status(H) == "CONSUMED"
     h2, h3 = "2" * 64, "3" * 64
     approvals.request("CASE-B", h2, 600)
-    approvals.decide("CASE-B", h2, "SUP-1", False, "INV-01")
+    approvals.decide("CASE-B", h2, "APR-01", False, "INV-01", PIN)
     assert approvals.status(h2) == "REJECTED"
     approvals.request("CASE-B", h3, 600)
     clock.advance(600)

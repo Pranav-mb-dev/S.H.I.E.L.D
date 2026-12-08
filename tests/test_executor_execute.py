@@ -12,6 +12,7 @@ from shield.core.events import EventType
 from shield.core.executor import PendingAction
 from shield.core.models import ActionType, CaseStatus, IdemState
 from shield.core.stop_reasons import StopReason
+from shield.harness.demo_pins import DEMO_PINS
 from shield.tools.faults import FaultKind, FaultSpec
 
 NBH = "‑"  # non-breaking hyphen
@@ -20,7 +21,7 @@ OPENER = "analyst"
 
 
 def _approve(approvals, h, case_id="CASE-B"):
-    approvals.decide(case_id, h, APPROVER, True, OPENER)
+    approvals.decide(case_id, h, APPROVER, True, OPENER, DEMO_PINS[APPROVER])
 
 
 def _bank_status(bank, acct="ACCT-1001"):
@@ -128,7 +129,7 @@ def test_unapproved_refused(ex_pending):
 
 def test_rejected_refused(ex_pending, approvals):
     w = ex_pending
-    approvals.decide("CASE-B", w.h, APPROVER, False, OPENER)
+    approvals.decide("CASE-B", w.h, APPROVER, False, OPENER, DEMO_PINS[APPROVER])
     r = w.ex.execute("CASE-B", w.h)
     assert (r.status, r.stop_reason) == ("REFUSED", StopReason.APPROVAL_REJECTED)
     assert _writes(w) == 0

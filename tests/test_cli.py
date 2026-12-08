@@ -5,8 +5,10 @@ import pytest
 from typer.testing import CliRunner
 
 from shield.cli import app
+from shield.harness.demo_pins import DEMO_PINS
 
 runner = CliRunner()
+PIN = DEMO_PINS["APR-01"] + "\n"
 
 
 @pytest.fixture
@@ -29,7 +31,8 @@ def test_seed_run_approve_verify(inv):
     r = inv("run", "--case", "CASE-B", "--mode", "stub")
     assert r.exit_code == 0, r.output
     assert "PENDING_APPROVAL" in r.output
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve",
+            input=PIN)
     assert r.exit_code == 0 and "CONFIRMED" in r.output, r.output
     for h in ("Proposed action", "AI-written summary (not verified)"):
         assert h in r.output
@@ -39,19 +42,21 @@ def test_seed_run_approve_verify(inv):
 
 def test_reject(inv):
     inv("seed"); inv("run", "--case", "CASE-B")
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "reject")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "reject",
+            input=PIN)
     assert r.exit_code == 0 and "rejected" in r.output
 
 
 def test_prompt_when_no_decision(inv):
     inv("seed"); inv("run", "--case", "CASE-B")
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", input="n\n")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", input=PIN + "n\n")
     assert r.exit_code == 0 and "rejected" in r.output
 
 
 def test_self_approval_rejected(inv):
     inv("seed"); inv("run", "--case", "CASE-B")
-    r = inv("approve", "--case", "CASE-B", "--approver", "INV-01", "--decision", "approve")
+    r = inv("approve", "--case", "CASE-B", "--approver", "INV-01", "--decision", "approve",
+            input=DEMO_PINS["INV-01"] + "\n")
     assert r.exit_code == 1 and "cannot approve a case they opened" in r.output
     _clean(r)
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 
 from shield.core.audit_log import AuditLog
@@ -9,6 +10,7 @@ from shield.core.canonical import _iso_z
 from shield.core.clock import Clock
 from shield.core.events import EventType
 from shield.core.models import Approval
+from shield.core.pins import verify_pin
 from shield.core.stop_reasons import StopReason
 
 
@@ -41,12 +43,16 @@ _COLS = "action_hash, case_id, requested_at, expires_at, decision, approver_id, 
 
 
 class ApprovalStore:
+    """`approvers` maps approver id -> stored PIN hash (policy.yaml `approvers`). An id not
+    in it cannot approve or reject anything (fail closed)."""
+
     def __init__(self, conn: sqlite3.Connection, log: AuditLog, clock: Clock,
-                 policy_hash: str) -> None:
+                 policy_hash: str, approvers: Mapping[str, str]) -> None:
         self._conn = conn
         self._log = log
         self._clock = clock
         self._ph = policy_hash
+        self._approvers = dict(approvers)
 
     def _row(self, action_hash: str):
         return self._conn.execute(
@@ -126,15 +132,29 @@ class ApprovalStore:
         return done
 
     def check_approver(self, case_id: str, action_hash: str, approver_id: str,
-                       case_opener: str) -> None:
-        """Refuse (logged DENIAL) an approver who opened the case (FR-80)."""
+                       case_opener: str, pin: str) -> None:
+        """Authenticate the approver, then refuse the case opener (FR-80).
+
+        Order: identity (id known to the policy), then PIN, then not the case opener. Each
+        refusal logs a DENIAL (actor = the claimed id) before raising; the PIN and its hash
+        are never logged. A demo-level check: no lockout, no rate limit, no identity provider.
+        """
+        stored = self._approvers.get(approver_id) if isinstance(approver_id, str) else None
+        if stored is None:
+            raise self._deny(case_id, StopReason.DENIED, "unknown approver", action_hash,
+                             actor=str(approver_id))
+        if not verify_pin(pin, stored):
+            raise self._deny(case_id, StopReason.DENIED, "wrong PIN", action_hash,
+                             actor=approver_id)
         if approver_id == case_opener:
             raise self._deny(case_id, StopReason.DENIED, "self-approval", action_hash,
                              actor=approver_id, self_approval=True)
 
     def decide(self, case_id: str, action_hash: str, approver_id: str, approve: bool,
-               case_opener: str) -> Approval:
-        self.check_approver(case_id, action_hash, approver_id, case_opener)
+               case_opener: str, pin: str) -> Approval:
+        """Record an approval or rejection. The PIN is required for both; approver checks
+        (`check_approver`) run before the state checks."""
+        self.check_approver(case_id, action_hash, approver_id, case_opener, pin)
         row = self._row(action_hash)
         if row is None or row[1] != case_id:
             raise self._deny(case_id, StopReason.APPROVAL_MISMATCH, "unknown action hash",

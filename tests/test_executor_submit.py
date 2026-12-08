@@ -24,6 +24,7 @@ from shield.core.models import (
 from shield.core.proposals import parse_proposal, parse_proposal_with_summary
 from shield.core.stop_reasons import StopReason
 from shield.core.trust import minting
+from shield.harness.demo_pins import DEMO_PINS
 from shield.tools.faults import FaultKind, FaultSpec
 
 NBH = "‑"  # non-breaking hyphen
@@ -548,7 +549,7 @@ def test_unfreeze_without_claims_allowed(ex, innocent_subject_proposal, bank):
 
 def test_resubmit_after_rejection_refused(ex, case_b_proposal, approvals, log, cases):
     h = ex.submit(case_b_proposal).action_hash
-    approvals.decide("CASE-B", h, "SUP-1", False, "INV-01")
+    approvals.decide("CASE-B", h, "APR-01", False, "INV-01", DEMO_PINS["APR-01"])
     r = ex.submit(case_b_proposal)
     _refused(r, StopReason.APPROVAL_REJECTED)
     assert len(log.entries(EventType.PROPOSAL)) == 1
@@ -565,7 +566,7 @@ def test_resubmit_after_expiry_refused(ex, case_b_proposal, clock, log):
 
 def test_resubmit_after_approval_still_pending(ex, case_b_proposal, approvals, log):
     h = ex.submit(case_b_proposal).action_hash
-    approvals.decide("CASE-B", h, "SUP-1", True, "INV-01")
+    approvals.decide("CASE-B", h, "APR-01", True, "INV-01", DEMO_PINS["APR-01"])
     r = ex.submit(case_b_proposal)
     assert (r.status, r.action_hash) == ("PENDING_APPROVAL", h)
     assert len(log.entries(EventType.PROPOSAL)) == 1

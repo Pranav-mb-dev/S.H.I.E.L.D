@@ -19,6 +19,7 @@ from shield.core.models import (
 )
 from shield.core.stop_reasons import StopReason
 from shield.data.seed import SEED_NOW, seed
+from shield.harness.demo_pins import DEMO_PINS
 from shield.run import CaseAlreadyRun, run_case
 from shield.runtime import build_runtime
 
@@ -198,7 +199,8 @@ def test_alarmed_case_cannot_execute(home):  # FR-90, decision 14
     assert rt.approvals.pending("CASE-B") is None
     assert rt.approvals.status(pending["action_hash"]) == "CANCELLED"
     with pytest.raises(ApprovalError):
-        rt.approvals.decide("CASE-B", pending["action_hash"], "SUPERVISOR-9", True, "INV-01")
+        rt.approvals.decide("CASE-B", pending["action_hash"], "APR-01", True, "INV-01",
+                            DEMO_PINS["APR-01"])
     # ... and the executor still refuses it
     res = rt.executor.execute("CASE-B", pending["action_hash"])
     assert (res.status, res.stop_reason) == ("REFUSED", StopReason.ESCALATED)

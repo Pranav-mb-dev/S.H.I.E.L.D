@@ -118,3 +118,10 @@ actions:
 idempotency:
   key_fields: [case_id, action, target]
   canonicalisation: [NFKC, hyphens, trim, upper]
+# Approver id -> salted PBKDF2-SHA256 PIN hash (demo-level check; see docs/limitations.md).
+# The demo PINs are for the seeded synthetic data only. Add one with:
+#   python -c "from shield.core.pins import hash_pin; print(hash_pin('1234'))"
+approvers:
+  APR-01: "pbkdf2_sha256$50000$27lC7zx592KyqXC9nuyVkA==$t0ch8fjaWw6usxGdvsEN4m+RLeiUkXWFDUgbhMlYS8E="
+  INV-01: "pbkdf2_sha256$50000$aZc51egcu83cSlHyZ3NHeA==$VoGVs1vnwb4U58omV789vXbwEp+G/APpiK5Anj8hlBY="
+  INV-02: "pbkdf2_sha256$50000$vkS277p8eZVrj7nRzOysZg==$dyeFwphqL/MfAd0vVVLAyEWOnT6LvjUt3JLOFotzo7c="

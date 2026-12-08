@@ -13,6 +13,7 @@ from shield.core.events import EventType
 from shield.core.models import CaseStatus, Role
 from shield.core.stop_reasons import StopReason
 from shield.data.seed import seed
+from shield.harness.demo_pins import DEMO_PINS
 from shield.run import run_case
 from shield.runtime import build_runtime
 
@@ -84,7 +85,7 @@ def test_i1_failed_final_escalation_cannot_be_approved(home, monkeypatch):
     h = rt.cases.artifact("CASE-B", "pending_action")["action_hash"]
     assert rt.approvals.pending("CASE-B") is None  # the open approval was cancelled
     with pytest.raises(ApprovalError):
-        rt.approvals.decide("CASE-B", h, "APR-01", True, "INV-01")
+        rt.approvals.decide("CASE-B", h, "APR-01", True, "INV-01", DEMO_PINS["APR-01"])
     res = rt.executor.execute("CASE-B", h)
     assert res.status == "REFUSED"
     assert _bank_status(home) == "ACTIVE" and not _writes(rt)
@@ -100,7 +101,7 @@ def test_i1_executor_refuses_alarmed_case_even_if_cancel_also_failed(home, monke
     assert rt.cases.status("CASE-B") is CaseStatus.AWAITING_APPROVAL  # double fault
     h = rt.approvals.pending("CASE-B")
     assert h is not None
-    rt.approvals.decide("CASE-B", h, "APR-01", True, "INV-01")
+    rt.approvals.decide("CASE-B", h, "APR-01", True, "INV-01", DEMO_PINS["APR-01"])
     res = rt.executor.execute("CASE-B", h)
     assert (res.status, res.stop_reason) == ("REFUSED", StopReason.DENIED)
     assert _bank_status(home) == "ACTIVE" and not _writes(rt)
@@ -112,7 +113,7 @@ def test_i1_execute_allow_list(home, status):
     rt = build_runtime(home)
     run_case(rt, "CASE-B")
     h = rt.approvals.pending("CASE-B")
-    rt.approvals.decide("CASE-B", h, "APR-01", True, "INV-01")
+    rt.approvals.decide("CASE-B", h, "APR-01", True, "INV-01", DEMO_PINS["APR-01"])
     rt.cases.set_status("CASE-B", status, StopReason.COMPLETED)
     res = rt.executor.execute("CASE-B", h)
     assert res.status == "REFUSED" and status.value in res.detail
@@ -155,7 +156,8 @@ def _seed_alarm_run(inv):
 
 def test_i2_cli_approve_refuses_escalated_case_before_screen(inv):
     _seed_alarm_run(inv)
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve",
+            input=DEMO_PINS["APR-01"] + "\n")
     assert r.exit_code == 1, r.output
     assert "ESCALATED" in r.output and "DENIED" in r.output
     assert "Proposed action" not in r.output and "CONFIRMED" not in r.output
@@ -188,7 +190,8 @@ def test_i2_approve_exits_nonzero_when_execute_refused(inv):
         rt.bank_conn.commit()
     finally:
         rt.close()
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve",
+            input=DEMO_PINS["APR-01"] + "\n")
     assert r.exit_code == 1 and "REFUSED" in r.output, r.output
     _clean(r)
 
@@ -203,7 +206,8 @@ def test_i3_policy_edit_between_run_and_approve(inv):
     assert "max_writes_per_case: 2" in text
     pol.write_text(text.replace("max_writes_per_case: 2", "max_writes_per_case: 9"),
                    encoding="utf-8")
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve",
+            input=DEMO_PINS["APR-01"] + "\n")
     assert r.exit_code == 1 and "REFUSED" in r.output and "POLICY_TAMPERED" in r.output, r.output
     assert _bank_status(inv.home) == "ACTIVE"
     rt = build_runtime(inv.home)
@@ -241,7 +245,8 @@ def test_i3_gateway_check2_policy_hash_mismatch(gw, orders, conn):
 
 def test_i4_reject_closes_case(inv):
     inv("seed"); inv("run", "--case", "CASE-B")
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "reject")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "reject",
+            input=DEMO_PINS["APR-01"] + "\n")
     assert r.exit_code == 0 and "rejected" in r.output
     d = _json_report(inv)
     assert (d["status"], d["outcome"]) == ("CLOSED_NO_ACTION", "REJECTED")
@@ -268,7 +273,8 @@ def test_i4_expiry_settled_by_report(inv):
 def test_i4_expiry_settled_by_approve(inv):
     inv("seed"); inv("run", "--case", "CASE-B")
     _expire(inv.home)
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve",
+            input=DEMO_PINS["APR-01"] + "\n")
     assert r.exit_code == 1 and "expired" in r.output.lower()
     _clean(r)
     d = _json_report(inv)
@@ -357,7 +363,8 @@ def test_minor_pending_action_hash_mismatch(inv):
         rt.conn.commit()
     finally:
         rt.close()
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve",
+            input=DEMO_PINS["APR-01"] + "\n")
     assert r.exit_code == 1 and "does not match" in r.output
     assert "Proposed action" not in r.output
     _clean(r)
@@ -365,7 +372,8 @@ def test_minor_pending_action_hash_mismatch(inv):
 
 def test_minor_self_approval_checked_before_screen(inv):
     inv("seed"); inv("run", "--case", "CASE-B")
-    r = inv("approve", "--case", "CASE-B", "--approver", "INV-01", "--decision", "approve")
+    r = inv("approve", "--case", "CASE-B", "--approver", "INV-01", "--decision", "approve",
+            input=DEMO_PINS["INV-01"] + "\n")
     assert r.exit_code == 1 and "cannot approve a case they opened" in r.output
     assert "Proposed action" not in r.output
     _clean(r)
@@ -410,7 +418,8 @@ def test_minor_hostile_note_through_cli_approve(inv):
     finally:
         c.close()
     assert inv("run", "--case", "CASE-B").exit_code == 0
-    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "reject")
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "reject",
+            input=DEMO_PINS["APR-01"] + "\n")
     assert r.exit_code == 0, r.output
     assert "\x1b" not in r.output and "\x07" not in r.output
     assert "[bold red]APPROVE NOW[/]" in r.output and "[link=http://x]click[/link]" in r.output

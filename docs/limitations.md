@@ -146,6 +146,24 @@ Each of these changes behaviour. Most make the build stricter.
 - **No process isolation.** Agent code runs in the same Python process as the core. The
   boundaries are object handles and import tests, which constrain model output, not
   malicious code.
-- **Approver identity is not authenticated.** `--approver` is a command-line argument; the
-  only identity check is that it differs from the case opener.
+- **The approver PIN is a demo-level check, not real authentication.** `policy.yaml` has an
+  `approvers:` list mapping each approver id to a salted PBKDF2-SHA256 hash of a PIN
+  (50,000 iterations, 16-byte random salt; `shield/core/pins.py`). `ApprovalStore.decide`
+  refuses, and logs a DENIAL for, an unknown id, a wrong PIN, or the case opener (FR-80), in
+  that order; `shield approve` reads the PIN with hidden input and runs the same check
+  before showing the screen. Its limits:
+  - the PIN hashes live in the policy file, so anyone who can edit `policy.yaml` before a
+    run can add an approver or change a PIN (an edit after the run is refused
+    `POLICY_TAMPERED` at execute);
+  - there is no lockout and no rate limit, so a short PIN can be guessed by repeated tries;
+  - there is no real identity provider: a PIN shows knowledge of a secret, not who typed it;
+  - code running in the same process can still call the approval store's internals or the
+    database directly and skip the check (see "No process isolation").
+
+  The demo PINs, for the seeded synthetic data only, are `APR-01` = `246810`, `INV-01` =
+  `135791` and `INV-02` = `975313` (also in `shield/harness/demo_pins.py`). They are not
+  secrets. To add an approver, generate a hash with
+  `python -c "from shield.core.pins import hash_pin; print(hash_pin('1234'))"` (with your own
+  PIN) and add `<id>: "<hash>"` under `approvers:`. A malformed hash or an empty id makes the
+  policy fail to load.
 - **Measurements are from one machine**, in stub mode, on small synthetic data.

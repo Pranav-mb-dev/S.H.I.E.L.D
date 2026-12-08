@@ -87,7 +87,7 @@ def build_runtime(home: Path, *, mode: Literal["stub", "live"] = "stub",
     registry = OrderRegistry(conn, log, lp.policy_hash)
     cases = CaseStore(conn, log, lp.policy_hash)
     idem = IdempotencyStore(conn, clock)
-    approvals = ApprovalStore(conn, log, clock, lp.policy_hash)
+    approvals = ApprovalStore(conn, log, clock, lp.policy_hash, lp.policy.approvers)
     tools = build_registry(BankTools(bank_conn, now=SEED_NOW), faults, clock, sleep)
     gateway = Gateway(lp, guard, log, blobs, registry, tools, clock, sleep)
     executor = Executor(lp, guard, log, blobs, gateway, cases, registry, idem, approvals, clock)

@@ -6,6 +6,7 @@ from shield.approval_screen import (H_ACTION, H_DISAGREE, H_SUMMARY, H_TRUSTED, 
                                     render_approval_screen, strip_controls)
 from shield.core.models import Trust
 from shield.data.seed import seed
+from shield.harness.demo_pins import DEMO_PINS
 from shield.run import run_case
 from shield.runtime import build_runtime
 
@@ -65,7 +66,7 @@ def test_last_confirmed_state_shown_after_write(tmp_path):
     try:
         run_case(r, "CASE-B")
         h = r.approvals.pending("CASE-B")
-        r.approvals.decide("CASE-B", h, "APR-01", True, "INV-01")
+        r.approvals.decide("CASE-B", h, "APR-01", True, "INV-01", DEMO_PINS["APR-01"])
         r.executor.execute("CASE-B", h)
         t = to_text(r)
         assert "Last confirmed account state" in t

@@ -32,7 +32,7 @@ pip install -e .
 
 shield seed                        # synthetic bank data, policy and empty log in ./var
 shield run --case CASE-B           # investigate up to the approval point
-shield approve --case CASE-B --approver APR-01   # shows the approval screen, asks y/N
+shield approve --case CASE-B --approver APR-01   # asks for the PIN (246810), shows the screen, asks y/N
 shield verify-log                  # check the audit log hash chain
 shield attack all                  # the 12 core scenarios, one table
 ```
@@ -41,9 +41,18 @@ Notes:
 
 - State lives in `./var`, or in `$SHIELD_HOME` / `--home`. A case runs once per home:
   `shield seed --reset` starts over.
-- `shield approve` asks for confirmation; add `--decision approve` (or `reject`) to run it
-  unattended. The approver cannot be the person who opened the case (CASE-B was opened by
-  `INV-01`).
+- `shield approve` first asks for the approver's PIN (hidden input; there is no `--pin`
+  flag), then shows the screen and asks for confirmation; add `--decision approve` (or
+  `reject`) to skip the confirmation. An unknown approver, a wrong PIN, or the person who
+  opened the case (CASE-B was opened by `INV-01`) is refused, logged as a DENIAL, and the
+  command exits 1.
+- Demo-only approver PINs for the seeded synthetic data (never reuse them):
+  `APR-01` = `246810`, `INV-01` = `135791`, `INV-02` = `975313`. `policy.yaml` holds only
+  their salted PBKDF2-SHA256 hashes (`approvers:`). To add an approver, put a new id and the
+  output of `python -c "from shield.core.pins import hash_pin; print(hash_pin('1234'))"`
+  (with your own PIN) under `approvers:`, then `shield seed --reset` (or edit the home's
+  copy before `shield run`). This is a demo-level check, not authentication: see
+  [docs/limitations.md](docs/limitations.md).
 - `shield report --case <ID>` prints the case report (`--json` for canonical JSON).
 - Other seeded cases: `CASE-C` (workers disagree, the case escalates) and `CASE-INNOCENT`
   (injected text in a note and a transaction description asks for a freeze of an unrelated
