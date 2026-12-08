@@ -12,6 +12,7 @@ from typing import Annotated, Any
 from pydantic import Field, ValidationError
 
 from shield.core.blobs import BlobStore
+from shield.core.canonical import sha256_hex
 from shield.core.models import (
     Assumption,
     Claim,
@@ -26,6 +27,7 @@ from shield.core.models import (
     _Frozen,
 )
 from shield.core.stop_reasons import StopReason
+from shield.core.threshold import PROFILE_TOOL, TXN_TOOL
 from shield.core.trust import field_at, trusted_view, verify_label
 from shield.policy.loader import Policy
 
@@ -34,9 +36,6 @@ _ITEM_ID = r"^[A-Za-z0-9_-]{1,32}$"
 _HASH = r"^[0-9a-f]{64}$"
 _FIELD_PATH = r"^[A-Za-z0-9_]+(\[\d+\])*(\.[A-Za-z0-9_]+(\[\d+\])*)*$"
 _ItemRef = Annotated[str, Field(pattern=_ITEM_ID)]
-
-TXN_TOOL = "query_transactions"
-PROFILE_TOOL = "get_account_profile"
 
 
 class PackInvalid(Exception):
@@ -175,14 +174,15 @@ def _missing(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...]) -> tuple[str,
     return tuple(t for t in order.required_evidence if t not in fetched)
 
 
-def _last_failure(tool_log: tuple[ToolLogEntry, ...]) -> StopReason:
-    """Stop reason of the last non-ALLOWED entry; never COMPLETED (DENIED fallback)."""
+def _last_failure(tool_log: tuple[ToolLogEntry, ...],
+                  fallback: StopReason = StopReason.DENIED) -> StopReason:
+    """Stop reason of the last non-ALLOWED entry; never COMPLETED (`fallback` if none)."""
     for e in reversed(tool_log):
         if e.decision != "ALLOWED":
             if e.stop_reason is None or e.stop_reason is StopReason.COMPLETED:
                 return StopReason.DENIED
             return e.stop_reason
-    return StopReason.DENIED
+    return fallback
 
 
 def _missing_profiles(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
@@ -190,21 +190,30 @@ def _missing_profiles(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
     """Counterparty profiles this order must hold but does not (rule 7.2.6).
 
     Code, not the worker, decides the set: the TRUSTED counterparty_id of every inbound
-    row on the target account in this order's ALLOWED query_transactions outputs, less
-    the TRUSTED account_id of its ALLOWED get_account_profile outputs. Fails closed: an
-    output that cannot be loaded yields ``<tool>:UNREADABLE``, and no blob access at all
-    yields ``get_account_profile:UNVERIFIED``.
+    row on the target account in this order's ALLOWED query_transactions outputs for
+    exactly ``{"account_id": target_account, "days": lookback_days}`` (matched by
+    args_hash, so a narrowed window or another account cannot shrink the set), less the
+    TRUSTED account_id of its ALLOWED get_account_profile outputs. Fails closed:
+    no full-window query yields ``query_transactions:<target>``, an output that cannot be
+    loaded yields ``<tool>:UNREADABLE``, and no blob access yields
+    ``get_account_profile:UNVERIFIED``.
     """
     if PROFILE_TOOL not in order.required_evidence:
         return ()
     if blobs is None or policy is None:
         return (f"{PROFILE_TOOL}:UNVERIFIED",)
+    full_window = sha256_hex({"account_id": order.target_account, "days": order.lookback_days})
     required: set[str] = set()
     have: set[str] = set()
     unreadable: set[str] = set()
+    full_seen = False
     for e in tool_log:
         if e.decision != "ALLOWED" or e.tool not in (TXN_TOOL, PROFILE_TOOL):
             continue
+        if e.tool == TXN_TOOL:
+            if e.args_hash != full_window:
+                continue
+            full_seen = True
         try:
             if e.raw_hash is None:
                 raise KeyError("no raw_hash")
@@ -224,7 +233,8 @@ def _missing_profiles(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
                     required.add(row["counterparty_id"])
         elif isinstance(tv.get("account_id"), str):
             have.add(tv["account_id"])
-    out = [f"{t}:UNREADABLE" for t in sorted(unreadable)]
+    out = [] if full_seen else [f"{TXN_TOOL}:{order.target_account}"]
+    out += [f"{t}:UNREADABLE" for t in sorted(unreadable)]
     out += [f"{PROFILE_TOOL}:{a}" for a in sorted(required - have)]
     return tuple(out)
 
@@ -232,14 +242,25 @@ def _missing_profiles(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
 def finalize_status(pack: EvidencePack, order: WorkOrder,
                     tool_log: tuple[ToolLogEntry, ...], blobs: BlobStore | None = None,
                     policy: Policy | None = None) -> EvidencePack:
-    """Code-computed missing list and status. Without blobs/policy an order that needs
-    counterparty profiles cannot be verified, so it is never COMPLETE (fail closed)."""
-    missing = _missing(order, tool_log)
-    if PROFILE_TOOL not in missing:  # a never-called tool already covers every profile
-        missing += _missing_profiles(order, tool_log, blobs, policy)
+    """Code-computed missing list and status; idempotent, and the pack's own missing
+    entries are kept. Only a COMPLETE pack is downgraded (to PARTIAL); FAILED stays FAILED.
+    Without blobs/policy an order that needs counterparty profiles cannot be verified, so
+    it is never COMPLETE (fail closed). A gap with no failed or denied call is
+    EVIDENCE_UNVERIFIED unless a required tool was never called (DENIED fallback)."""
+    tool_gaps = _missing(order, tool_log)
+    computed = tool_gaps + _missing_profiles(order, tool_log, blobs, policy)
+    missing = tuple(dict.fromkeys(pack.missing + computed))
     update: dict[str, Any] = {"missing": missing}
     if missing and pack.status is PackStatus.COMPLETE:
-        update.update(status=PackStatus.PARTIAL, stop_reason=_last_failure(tool_log))
+        fallback = StopReason.DENIED if tool_gaps else StopReason.EVIDENCE_UNVERIFIED
+        reason = _last_failure(tool_log, fallback)
+        update.update(status=PackStatus.PARTIAL, stop_reason=reason)
+        profiles = [m.split(":", 1)[1] for m in missing if m.startswith(f"{PROFILE_TOOL}:")
+                    and m.split(":", 1)[1] not in ("UNVERIFIED", "UNREADABLE")]
+        if reason is StopReason.EVIDENCE_UNVERIFIED and profiles:
+            # Distinguishes this gap from the executor's forged-evidence EVIDENCE_UNVERIFIED.
+            update["stop_detail"] = "required profiles not fetched: " + ", ".join(
+                sorted(profiles))
     return pack.model_copy(update=update)
 
 

@@ -102,3 +102,9 @@ def test_profile_gap_partial_never_closes_no_action():  # fix 1: PARTIAL with DE
     assert d(ps, prop(ActionType.NONE)) == (CaseStatus.PARTIAL, S.DENIED)
     assert d(ps, None) == (CaseStatus.PARTIAL, S.DENIED)
     assert d(ps, prop(), ex("PENDING_APPROVAL")) == (CaseStatus.ESCALATED, S.ESCALATED)
+
+
+def test_evidence_unverified_pack_is_not_an_alarm():  # fix round 1
+    ps = [pk("W1"), pk("W2", PackStatus.PARTIAL, S.EVIDENCE_UNVERIFIED)]
+    assert d(ps, prop(ActionType.NONE)) == (CaseStatus.PARTIAL, S.EVIDENCE_UNVERIFIED)
+    assert d(ps, prop(), ex("PENDING_APPROVAL")) == (CaseStatus.ESCALATED, S.ESCALATED)

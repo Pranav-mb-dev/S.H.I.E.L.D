@@ -140,6 +140,27 @@ def test_report_table_and_json(inv):
     assert inv("report", "--case", "CASE-NOPE").exit_code == 1
 
 
+
+def test_report_shows_profile_gap_detail(inv):  # fix 1 round 1 addendum
+    from shield.agents.llm.stub import StubBehaviour
+    from shield.run import run_case
+    from shield.runtime import build_runtime
+
+    inv("seed")
+    rt = build_runtime(inv.home, behaviour=StubBehaviour(skip_profiles=2))
+    try:
+        run_case(rt, "CASE-B")
+    finally:
+        rt.close()
+    detail = "required profiles not fetched: ACCT-2002, ACCT-2003"
+    j = json.loads(inv("report", "--case", "CASE-B", "--json").output)
+    w = next(w for w in j["workers"] if w["role"] == "counterparty_analyst")
+    assert (w["stop_reason"], w["stop_detail"]) == ("EVIDENCE_UNVERIFIED", detail)
+    t = inv("report", "--case", "CASE-B")
+    assert t.exit_code == 0, t.output
+    assert f"counterparty_analyst: EVIDENCE_UNVERIFIED ({detail})" in t.output, t.output
+
+
 def test_attack_wired(inv):  # Task 20 replaced the placeholder; full runs in test_scenarios
     r = inv("attack", "A2")
     assert r.exit_code == 0 and "PASS" in r.output, r.output

@@ -181,6 +181,8 @@ class EvidencePack(_Frozen):
     status: PackStatus
     stop_reason: StopReason
     missing: tuple[str, ...]
+    # Set by trusted code only (packs.finalize_status), never by the worker's draft.
+    stop_detail: str | None = None
 
 
 class Proposal(_Frozen):
@@ -225,6 +227,7 @@ class WorkerSummary(_Frozen):
     status: PackStatus
     stop_reason: StopReason
     missing: tuple[str, ...]
+    stop_detail: str | None = None
 
 
 class CaseReport(_Frozen):

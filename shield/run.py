@@ -36,7 +36,7 @@ from shield.core.models import (
 )
 from shield.core.orders import PlanChoice, PlanLocked, PlanRejected, build_orders, validate_plan
 from shield.core.outcome import decide_case_outcome
-from shield.core.packs import failed_pack, validate_pack
+from shield.core.packs import failed_pack, finalize_status, validate_pack
 from shield.core.proposals import parse_proposal_with_summary
 from shield.core.report import build_report
 from shield.core.stop_reasons import StopReason
@@ -99,7 +99,12 @@ def _run_one(rt: Runtime, order: WorkOrder, inner: LLMProvider,
         def validate(raw: dict, tool_log: tuple) -> EvidencePack:
             return validate_pack(raw, order, tool_log, blobs, policy)
 
-        return run_worker(order, client, llm, validate), False
+        pack = run_worker(order, client, llm, validate)
+        # Trusted recheck of every worker pack, including the worker loop's own
+        # partial_pack/failed_pack (budget, timeout, malformed), which has no blob access:
+        # code fills the missing list (e.g. skipped counterparty profiles). Idempotent for
+        # packs that already went through validate_pack.
+        return finalize_status(pack, order, pack.tool_log, blobs, policy), False
     except Exception:
         return failed_pack(order, (), StopReason.ESCALATED), True
 

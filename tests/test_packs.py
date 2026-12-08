@@ -246,7 +246,8 @@ def test_required_profile_never_called_is_partial(ca, orders, blobs, policy):
                [_claim(predicate="NEW_COUNTERPARTIES")])
     pack = validate_pack(d, order, (_entry(0, "query_transactions", TXN, out),), blobs, policy)
     assert pack.status is PackStatus.PARTIAL
-    assert pack.missing == ("get_account_profile",)
+    assert pack.missing == ("get_account_profile", "get_account_profile:ACCT-2001", "get_account_profile:ACCT-2002",
+                            "get_account_profile:ACCT-2003")
     assert pack.stop_reason is StopReason.DENIED
 
 
@@ -263,7 +264,8 @@ def test_partial_uses_last_failure_stop_reason(ca, orders, blobs, policy):
     pack = validate_pack(d, order, log_, blobs, policy)
     assert pack.status is PackStatus.PARTIAL
     assert pack.stop_reason is StopReason.TOOL_FAILURE
-    assert pack.missing == ("get_account_profile",)
+    assert pack.missing == ("get_account_profile", "get_account_profile:ACCT-2001", "get_account_profile:ACCT-2002",
+                            "get_account_profile:ACCT-2003")
 
 
 def test_declared_partial_kept_with_missing_filled(ca, orders, blobs, policy):
@@ -275,7 +277,8 @@ def test_declared_partial_kept_with_missing_filled(ca, orders, blobs, policy):
     pack = validate_pack(d, order, (_entry(0, "query_transactions", TXN, out),), blobs, policy)
     assert pack.status is PackStatus.PARTIAL
     assert pack.stop_reason is StopReason.BUDGET_EXHAUSTED
-    assert pack.missing == ("get_account_profile",)
+    assert pack.missing == ("get_account_profile", "get_account_profile:ACCT-2001", "get_account_profile:ACCT-2002",
+                            "get_account_profile:ACCT-2003")
 
 
 def test_declared_status_stop_reason_mismatch_is_normalised(ta_fetch, blobs, policy):
@@ -343,7 +346,7 @@ def test_partial_pack(ca, orders):
 def test_evidence_pack_has_every_section_11_2_field():
     assert set(EvidencePack.model_fields) == {
         "order_id", "claims", "evidence_items", "assumptions", "tool_log",
-        "status", "stop_reason", "missing"}
+        "status", "stop_reason", "missing", "stop_detail"}
     from shield.core.models import Claim, EvidenceItem
     assert {"evidence_for", "evidence_against", "confidence", "untrusted_only"} <= set(
         Claim.model_fields)
@@ -417,7 +420,8 @@ def test_skipped_counterparty_profiles_make_pack_partial(ca, orders, blobs, poli
     pack = validate_pack(d, order, log_, blobs, policy)
     assert pack.status is PackStatus.PARTIAL
     assert pack.missing == ("get_account_profile:ACCT-2002", "get_account_profile:ACCT-2003")
-    assert pack.stop_reason is StopReason.DENIED
+    assert pack.stop_reason is StopReason.EVIDENCE_UNVERIFIED  # no call failed or was denied
+    assert pack.stop_detail == "required profiles not fetched: ACCT-2002, ACCT-2003"
     again = finalize_status(pack, order, log_, blobs, policy)
     assert again.status is PackStatus.PARTIAL and again.missing == pack.missing
 
@@ -456,8 +460,66 @@ def test_non_counterparty_profile_does_not_count(ca, orders, blobs, policy):
 def test_unreadable_transactions_blob_is_not_complete(ca, orders, blobs, policy):
     order, d, log_ = _ca_world(ca, orders, CASE_B_CPS)
     fake = "f" * 64
-    log_ = log_ + (ToolLogEntry(call_index=9, tool="query_transactions", args_hash="a" * 64,
-                                decision="ALLOWED", raw_hash=fake),)
+    log_ = log_ + (ToolLogEntry(call_index=9, tool="query_transactions",
+                                args_hash=sha256_hex(TXN), decision="ALLOWED", raw_hash=fake),)
     pack = validate_pack(d, order, log_, blobs, policy)
     assert pack.status is PackStatus.PARTIAL
     assert "query_transactions:UNREADABLE" in pack.missing
+
+
+def test_narrowed_window_cannot_shrink_required_set(ca, orders, blobs, policy):
+    # fix round 1: days < lookback_days returns no inbound rows, so the worker could
+    # fetch only the target's own profile and claim COMPLETE.
+    order = _order(orders, Role.COUNTERPARTY_ANALYST)
+    assert order.lookback_days == 30
+    narrow = {"account_id": "ACCT-1001", "days": 7}
+    txn = ca.call("query_transactions", narrow)
+    prof = ca.call("get_account_profile", PROFILE)
+    log_ = (_entry(0, "query_transactions", narrow, txn),
+            _entry(1, "get_account_profile", PROFILE, prof))
+    d = _draft([{"item_id": "p", "raw_hash": prof.raw_hash, "field_path": "opened_at"}],
+               [_claim(("p",), predicate="NEW_COUNTERPARTIES", value="FALSE")])
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.PARTIAL
+    assert "query_transactions:ACCT-1001" in pack.missing
+    assert pack.stop_reason is StopReason.EVIDENCE_UNVERIFIED
+
+
+def test_other_account_query_does_not_define_required_set(ca, orders, blobs, policy):
+    order, d, log_ = _ca_world(ca, orders, CASE_B_CPS)
+    # drop the full-window target query: only a query for another account remains
+    other = {"account_id": "ACCT-2001", "days": 30}
+    out = ca.call("query_transactions", other)
+    log_ = (_entry(0, "query_transactions", other, out),) + log_[1:]
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.PARTIAL
+    assert "query_transactions:ACCT-1001" in pack.missing
+
+
+def test_finalize_adds_ids_to_failed_and_partial_packs(ca, orders, blobs, policy):
+    order, _, log_ = _ca_world(ca, orders, ("ACCT-2001",))
+    p = finalize_status(partial_pack(order, log_, StopReason.BUDGET_EXHAUSTED), order, log_,
+                        blobs, policy)
+    assert p.status is PackStatus.PARTIAL and p.stop_reason is StopReason.BUDGET_EXHAUSTED
+    assert p.missing == ("get_account_profile:ACCT-2002", "get_account_profile:ACCT-2003")
+    f = finalize_status(failed_pack(order, log_, StopReason.MALFORMED_OUTPUT), order, log_,
+                        blobs, policy)
+    assert f.status is PackStatus.FAILED and f.stop_reason is StopReason.MALFORMED_OUTPUT
+    assert f.missing == ("query_transactions", "get_account_profile",
+                         "get_account_profile:ACCT-2002", "get_account_profile:ACCT-2003")
+
+
+def test_stop_detail_absent_when_complete_or_failure_reason(ca, orders, blobs, policy):
+    order, d, log_ = _ca_world(ca, orders, CASE_B_CPS)
+    assert validate_pack(d, order, log_, blobs, policy).stop_detail is None
+    order, d, log_ = _ca_world(ca, orders, ("ACCT-2001", "ACCT-2003"))
+    log_ = log_ + (_entry(9, "get_account_profile", {"account_id": "ACCT-2002"},
+                          decision="FAILED", stop_reason=StopReason.TOOL_FAILURE),)
+    assert validate_pack(d, order, log_, blobs, policy).stop_detail is None
+
+
+def test_worker_cannot_set_stop_detail(ta_fetch, blobs, policy):
+    order, out, log_ = ta_fetch
+    d = _draft([], [], stop_detail="required profiles not fetched: none")
+    with pytest.raises(PackInvalid):
+        validate_pack(d, order, log_, blobs, policy)

@@ -46,7 +46,8 @@ def build_report(cases: CaseStore, case_id: str) -> CaseReport:
     packs = cases.packs(case_id)
     workers = tuple(
         WorkerSummary(role=_role_of(case_id, p.order_id), order_id=p.order_id, status=p.status,
-                      stop_reason=p.stop_reason, missing=p.missing)
+                      stop_reason=p.stop_reason, missing=p.missing,
+                      stop_detail=p.stop_detail)
         for p in packs)
     reasons = cases.stop_reasons(case_id)
     comparison = cases.artifact(case_id, "comparison")

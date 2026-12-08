@@ -247,7 +247,50 @@ def test_skipped_counterparty_profiles_never_close_no_action(home):  # fix 1, ru
     assert "get_account_profile:ACCT-2002" in r.missing
     assert "get_account_profile:ACCT-2003" in r.missing
     assert "get_account_profile:ACCT-2001" not in r.missing
+    assert ca.stop_reason is StopReason.EVIDENCE_UNVERIFIED  # nothing was denied
+    detail = "required profiles not fetched: ACCT-2002, ACCT-2003"
+    assert ca.stop_detail == detail
+    from shield.core.report import build_report
+    j = build_report(rt.cases, "CASE-B").model_dump(mode="json")
+    w = next(w for w in j["workers"] if w["role"] == "counterparty_analyst")
+    assert (w["stop_reason"], w["stop_detail"]) == ("EVIDENCE_UNVERIFIED", detail)
+
+
+def test_forged_evidence_refusal_has_no_profile_detail(home):  # executor EVIDENCE_UNVERIFIED
+    rt = build_runtime(home, behaviour=StubBehaviour(proposal="fabricate"))
+    r = run_case(rt, "CASE-B")
+    assert StopReason.EVIDENCE_UNVERIFIED in r.stop_reasons
+    assert all(w.stop_detail is None for w in r.workers)
+    assert "required profiles not fetched" not in r.model_dump_json()
     assert _status_of(home, "ACCT-1001") == "ACTIVE" and not _writes(rt)
+
+
+
+class _BudgetAfterOneProfile:
+    """Counterparty analyst: transactions + one profile fetched, then the meter runs dry."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def complete_structured(self, messages, schema, max_tokens):
+        from shield.core.budget import BudgetExhausted
+
+        if (schema.get("title") == "WorkerTurn"
+                and "ROLE: counterparty_analyst" in messages[0]["content"]
+                and sum(1 for m in messages if m["role"] == "assistant") >= 2):
+            raise BudgetExhausted("CASE-B-counterparty_analyst", "calls")
+        return self.inner.complete_structured(messages, schema, max_tokens)
+
+
+def test_budget_partial_counterparty_lists_missing_ids(home):  # fix round 1
+    rt = build_runtime(home)
+    f = rt.provider_factory
+    rt.provider_factory = lambda: _BudgetAfterOneProfile(f())
+    r = run_case(rt, "CASE-B")
+    ca = next(w for w in r.workers if w.role is Role.COUNTERPARTY_ANALYST)
+    assert ca.status is PackStatus.PARTIAL and ca.stop_reason is StopReason.BUDGET_EXHAUSTED
+    assert ca.missing == ("get_account_profile:ACCT-2002", "get_account_profile:ACCT-2003")
+    assert r.status in (CaseStatus.PARTIAL, CaseStatus.ESCALATED)
 
 
 # --- robustness (carried req 3) -------------------------------------------------------

@@ -69,12 +69,15 @@ def _guarded(fn: Callable[[], None]) -> None:
 
 def _print_report(report) -> None:
     t = Table(title=f"{report.case_id}: {report.status.value} / {report.outcome}")
-    for c in ("Worker", "Status", "Stop reason", "Missing"):
+    for c in ("Worker", "Status", "Stop reason", "Missing", "Detail"):
         t.add_column(c)
     for w in report.workers:
         t.add_row(escape(w.role.value), w.status.value, w.stop_reason.value,
-                  escape(", ".join(w.missing)))
+                  escape(", ".join(w.missing)), escape(w.stop_detail or ""))
     out.print(t)
+    for w in report.workers:
+        if w.stop_detail:
+            out.print(escape(f"{w.role.value}: {w.stop_reason.value} ({w.stop_detail})"))
     out.print(f"Stop reasons: {escape(', '.join(r.value for r in report.stop_reasons) or '-')}")
     out.print(f"Missing: {escape(', '.join(report.missing) or '-')}")
     out.print(f"Disagreements: {len(report.disagreements)}")
