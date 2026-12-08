@@ -518,3 +518,56 @@ def test_r1_duplicate_or_decreasing_indices_invalid(log, keys, witness, order):
     cps = _lines(witness)
     witness.write_text("".join(json.dumps(cps[i]) + "\n" for i in order), encoding="utf-8")
     assert verify_with_witness(log, witness, pub).kind == "WITNESS_INVALID"
+
+
+# --- round 2 --------------------------------------------------------------------------------
+
+
+def test_r2_plain_seed_does_not_resign_a_wiped_home(inv):
+    _run_b(inv)
+    fp_before = inv("verify-log").output.splitlines()[1]
+    rt = _open(inv.home)
+    _truncate_to(rt.conn, 0)
+    rt.conn.commit(); rt.close()
+    (inv.home / "witness.jsonl").unlink()
+    r = inv("seed")
+    assert r.exit_code == 1 and "--reset" in r.output and "seeded" not in r.output, r.output
+    assert not (inv.home / "witness.jsonl").exists()
+    rt = _open(inv.home)
+    try:
+        assert rt.log.entries() == []  # no genesis written
+    finally:
+        rt.close()
+    v = inv("verify-log")
+    assert v.exit_code == 1 and v.output.strip() == "WITNESS MISSING"
+    assert fp_before.startswith("public key SHA-256:")
+
+
+def test_r2_failed_genesis_then_plain_seed_is_not_clean(inv, monkeypatch):
+    import shield.data.seed as seed_mod
+
+    def boom(*a, **k):
+        raise CheckpointError("witness write failed (PermissionError)")
+    with monkeypatch.context() as m:
+        m.setattr(seed_mod, "write_checkpoint", boom)
+        r = inv("seed")
+    assert r.exit_code == 1 and "seeded" not in r.output
+    r = inv("seed")
+    assert r.exit_code == 1 and "--reset" in r.output and "seeded" not in r.output
+    r = inv("seed", "--reset")
+    assert r.exit_code == 0 and "seeded" in r.output
+    assert inv("verify-log").exit_code == 0
+
+
+def test_r2_stale_witness_without_core_db_refused(inv):
+    inv("seed")
+    (inv.home / "core.db").unlink()
+    r = inv("seed")
+    assert r.exit_code == 1 and "--reset" in r.output
+    assert not (inv.home / "core.db").exists()
+
+
+def test_r2_plain_reseed_of_intact_home_still_ok(inv):
+    _run_b(inv)
+    assert inv("seed").exit_code == 0
+    assert inv("verify-log").exit_code == 0

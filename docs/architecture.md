@@ -198,7 +198,10 @@ private key is kept and `witness.pub` is rewritten from it. `seed --reset` delet
 (never an external `SHIELD_WITNESS_KEY`), then creates or rewrites the keys. On an empty log
 `seed` then writes the genesis checkpoint: a CHECKPOINT event with payload
 `{"reason": "GENESIS"}` at index 0, signed into the witness, so a seeded home always has a
-witness (`seed --reset` recreates it). Regenerating the
+witness (`seed --reset` recreates it). The genesis is written only into a `core.db` that
+seed has just created: a plain `seed` on a home whose `core.db` has no witness (or whose
+witness has no `core.db`) refuses with exit 1 and points to `--reset`, so it never re-signs
+an existing home. Regenerating the
 pair without `--reset` leaves old checkpoints that verify as `BROKEN` under the new key. Key
 material is never logged or printed. Before appending, a witness that does not end in a
 newline (a torn write) gets one, so the new line stays parseable.

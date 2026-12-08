@@ -145,7 +145,11 @@ Each of these changes behaviour. Most make the build stricter.
   `bank.db` and `policy.yaml` present) a missing or empty witness is always `WITNESS
   MISSING`, whatever the log holds. `WITNESS MISSING` can also mean checkpointing failed
   rather than tampering, for example the witness could not be written at seed, or the home
-  was seeded by a build without the genesis checkpoint (reseed with `--reset`). A CHECKPOINT
+  was seeded by a build without the genesis checkpoint. Recovery is `shield seed --reset`
+  (it discards the home's data). A plain `shield seed` never re-signs an existing home: it
+  writes the genesis checkpoint only into a `core.db` it has just created, and refuses with
+  exit 1 (pointing to `--reset`) when `core.db` exists without a witness or a witness exists
+  without `core.db`, so wiping the log and witness and reseeding does not yield `OK`. A CHECKPOINT
   log row with no signed witness line gives `UNWITNESSED CHECKPOINT at <i>` (for example the
   witness write failed during approve). `verify-log` reads only the log and the witness; it
   does not cross-check the idempotency, case or bank tables, so a confirmed write whose
@@ -157,9 +161,7 @@ Each of these changes behaviour. Most make the build stricter.
     external write-once storage (PRD §16).
   - Whoever holds the private key can re-sign a rewritten log and witness. By default the
     key is `<home>/witness.key`, inside the data folder, so anyone with access to that
-    folder can re-sign; set `SHIELD_WITNESS_KEY` to a path outside it. The witness file
-    itself is a plain local file: deleting its last lines together with the log tail is
-    not detected. Production (PRD §16) keeps the witness in external write-once storage.
+    folder can re-sign; set `SHIELD_WITNESS_KEY` to a path outside it.
   - `witness.pub` is in the data folder. Replacing it with another key defeats verification
     even when the private key is held elsewhere; pin the public key or its SHA-256
     fingerprint (printed by `verify-log` after `OK`) outside the data folder.

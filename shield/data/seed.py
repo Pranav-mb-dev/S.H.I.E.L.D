@@ -82,6 +82,19 @@ _CASES = [
 ]
 
 
+WITNESS_MISMATCH = ("witness missing or out of step with core.db (absent, empty, or left "
+                    "from an earlier home); this home cannot be re-signed in place: run "
+                    "`shield seed --reset` (discards this home's data)")
+
+
+def _witness_present(path: Path) -> bool:
+    try:
+        return path.is_file() and any(line.strip() for line in
+                                      path.read_text(encoding="utf-8").splitlines())
+    except (OSError, UnicodeDecodeError):
+        return True  # unreadable: leave it alone, verify-log reports it
+
+
 def seed(home: Path, reset: bool = False) -> None:
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
@@ -93,6 +106,13 @@ def seed(home: Path, reset: bool = False) -> None:
         own = home / PRIVATE_KEY_FILE
         if private_key_path(home).resolve() == own.resolve():
             own.unlink(missing_ok=True)
+    # Hardening (fix 3, round 2): the genesis checkpoint is written only into a core.db this
+    # run creates. A plain seed never re-signs an existing home: core.db without a witness
+    # (wiped, or a failed genesis), or a witness without core.db, is refused before any
+    # change, and only `--reset` recovers. Fail closed.
+    core_exists = (home / "core.db").exists()
+    if core_exists != _witness_present(home / WITNESS_FILE):
+        raise RuntimeError(WITNESS_MISMATCH)
     conn = sqlite3.connect(home / "bank.db")
     try:
         conn.executescript(_SCHEMA)
@@ -113,12 +133,12 @@ def seed(home: Path, reset: bool = False) -> None:
     # (re)written from it. Key material is never printed.
     key = private_key_path(home)
     ensure_keypair(key, home / PUBLIC_KEY_FILE)
-    # Genesis checkpoint: on an empty log, the first entry is a CHECKPOINT (reason GENESIS)
-    # at index 0, signed into the witness, so a seeded home always has a witness.
+    # Genesis checkpoint: in a core.db created by this run, the first entry is a CHECKPOINT
+    # (reason GENESIS) at index 0, signed into the witness, so a seeded home always has one.
     core = open_core_db(home / "core.db")
     try:
         log = AuditLog(core, BlobStore(core), SystemClock())
-        if not log.entries():
+        if not core_exists:
             write_checkpoint(log, Signer(key), home / WITNESS_FILE,
                              policy_hash=load_policy(pol).policy_hash,
                              payload={"reason": GENESIS})

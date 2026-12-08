@@ -76,8 +76,10 @@ def bank(tmp_path):
     from shield.data.seed import SEED_NOW, seed
     from shield.tools.bank import BankTools
 
-    seed(tmp_path)
-    c = sqlite3.connect(tmp_path / "bank.db")
+    # Seed into its own home: tmp_path already holds the `conn` fixture's core.db, and seed
+    # refuses a core.db it did not create without a witness (fix 3, round 2).
+    seed(tmp_path / "seed-home")
+    c = sqlite3.connect(tmp_path / "seed-home" / "bank.db")
     c.row_factory = sqlite3.Row
     yield BankTools(c, SEED_NOW)
     c.close()

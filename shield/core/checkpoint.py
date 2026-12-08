@@ -224,7 +224,7 @@ def _read_witness(path: Path) -> list[tuple[int, str, str]] | None:
 
 def verify_with_witness(log: AuditLog, witness_path: Path,
                         public_key_path: Path) -> VerifyResult:
-    """Check the hash chain, then the witness against the log and core.db state.
+    """Check the hash chain, then the witness against the log.
 
     Only ever run on a seeded home, which `shield seed` gives a signed genesis checkpoint
     at index 0, so a witness is always required. In order of precedence:
