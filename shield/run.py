@@ -16,6 +16,7 @@ from typing import Any
 from shield.agents.llm.provider import LLMProvider, MeteredProvider
 from shield.agents.supervisor import SUPERVISOR_MAX_TOKENS, choose_plan, draft_proposal
 from shield.agents.worker import WORKER_MAX_TOKENS, run_worker
+from shield.core.alarms import audit_alarm
 from shield.core.budget import BudgetLedger
 from shield.core.cases import CaseRecord
 from shield.core.compare import DisagreementReport, compare
@@ -83,8 +84,12 @@ def _on_call(rt: Runtime, case_id: str):
 
 
 def _run_one(rt: Runtime, order: WorkOrder, inner: LLMProvider,
-             ledger: BudgetLedger) -> EvidencePack:
-    """One worker; any exception becomes a FAILED pack (ESCALATED), never a crash."""
+             ledger: BudgetLedger) -> tuple[EvidencePack, bool]:
+    """One worker; any exception becomes a FAILED pack (ESCALATED), never a crash.
+
+    The flag is True when the worker raised: its tool log is lost, so the caller treats the
+    crash as an alarm (rule 7.2.6) and reads alarms from the audit log instead.
+    """
     try:
         client = rt.gateway.client_for(order)
         llm = MeteredProvider(inner, ledger, order.order_id, WORKER_MAX_TOKENS,
@@ -94,9 +99,9 @@ def _run_one(rt: Runtime, order: WorkOrder, inner: LLMProvider,
         def validate(raw: dict, tool_log: tuple) -> EvidencePack:
             return validate_pack(raw, order, tool_log, blobs, policy)
 
-        return run_worker(order, client, llm, validate)
+        return run_worker(order, client, llm, validate), False
     except Exception:
-        return failed_pack(order, (), StopReason.ESCALATED)
+        return failed_pack(order, (), StopReason.ESCALATED), True
 
 
 def _evidence_view(item: Any) -> dict:
@@ -134,8 +139,9 @@ def _extra_roles(rt: Runtime, case: CaseRecord, plan: PlanChoice, requested: Any
             role = Role(name)
         except (ValueError, TypeError):
             rt.log.append(EventType.DENIAL, SUPERVISOR,
-                          {"case_id": case.case_id, "reason": "UNKNOWN_ROLE",
-                           "role": repr(name)[:64]}, rt.lp.policy_hash)
+                          {"case_id": case.case_id, "stop_reason": StopReason.DENIED.value,
+                           "reason": "UNKNOWN_ROLE", "role": repr(name)[:64]},
+                          rt.lp.policy_hash)
             continue
         extra = build_orders(case, PlanChoice(roles=(role,), days=plan.days), rt.lp, rt.clock)
         try:
@@ -174,8 +180,11 @@ def _investigate(rt: Runtime, case: CaseRecord, case_fields: dict) -> tuple[Case
 
     # Step 5: workers, sequentially in Role-enum order.
     rank = {r: i for i, r in enumerate(Role)}
+    crashed = False
     for order in sorted(orders, key=lambda o: rank[o.worker_role]):
-        rt.cases.save_pack(case_id, _run_one(rt, order, inner, ledger))
+        pack, boom = _run_one(rt, order, inner, ledger)
+        crashed = crashed or boom
+        rt.cases.save_pack(case_id, pack)
     packs = rt.cases.packs(case_id)
 
     # Step 6: compare.
@@ -211,8 +220,12 @@ def _investigate(rt: Runtime, case: CaseRecord, case_fields: dict) -> tuple[Case
         if proposal.action is not ActionType.NONE and not degraded:
             exec_result = rt.executor.submit(proposal)  # summary never passed
 
-    # Step 9: outcome.
-    return decide_case_outcome(packs, report, proposal, exec_result)
+    # Step 9: outcome. Alarms come from the audit log too, not only from the workers'
+    # in-memory tool logs (a crashed worker loses its log); a crash is itself an alarm.
+    alarm = audit_alarm(rt.log, case_id)
+    if alarm is None and crashed:
+        alarm = StopReason.ESCALATED
+    return decide_case_outcome(packs, report, proposal, exec_result, alarm)
 
 
 def run_case(rt: Runtime, case_id: str) -> CaseReport:
@@ -232,6 +245,14 @@ def run_case(rt: Runtime, case_id: str) -> CaseReport:
         rt.cases.set_status(case_id, status, reason, detail)
     except Exception:
         pass
+    if status is not CaseStatus.AWAITING_APPROVAL:
+        # No live approval outlives the case (I1/I2): even if the status write above
+        # failed, the approval is cancelled; the executor's audit-alarm check is the
+        # second line of defence if this fails too.
+        try:
+            rt.approvals.cancel_open(case_id, reason)
+        except Exception:
+            pass
     try:
         rt.log.append(EventType.STOP, SYSTEM,
                       {"case_id": case_id, "status": status.value, "stop_reason": reason.value},
@@ -239,3 +260,24 @@ def run_case(rt: Runtime, case_id: str) -> CaseReport:
     except Exception:
         pass
     return build_report(rt.cases, case_id)
+
+
+def settle_expired(rt: Runtime, case_id: str) -> bool:
+    """PRD 10.7: an approval that expired ends the case logged, with no action.
+
+    If the case is AWAITING_APPROVAL and its requested approval has EXPIRED, every open
+    approval is cancelled (logged) and the case becomes CLOSED_NO_ACTION / APPROVAL_EXPIRED.
+    Returns True when it settled the case. Errors propagate (the caller fails closed).
+    """
+    if rt.cases.status(case_id) is not CaseStatus.AWAITING_APPROVAL:
+        return False
+    pa = rt.cases.artifact(case_id, "pending_action")
+    h = pa.get("action_hash") if isinstance(pa, dict) else None
+    if not isinstance(h, str) or rt.approvals.status(h) != "EXPIRED":
+        return False
+    if rt.approvals.pending(case_id) is not None:  # a newer request is still live
+        return False
+    rt.approvals.cancel_open(case_id, StopReason.APPROVAL_EXPIRED)
+    rt.cases.set_status(case_id, CaseStatus.CLOSED_NO_ACTION, StopReason.APPROVAL_EXPIRED,
+                        "approval expired")
+    return True

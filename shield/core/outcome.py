@@ -35,16 +35,33 @@ def _alarm(packs: Sequence[EvidencePack]) -> tuple[CaseStatus, StopReason] | Non
     return None
 
 
+_ALARM_RANK = (StopReason.POLICY_TAMPERED, StopReason.DENIED, StopReason.ESCALATED)
+
+
+def _worst(a: StopReason, b: StopReason) -> StopReason:
+    ra = _ALARM_RANK.index(a) if a in _ALARM_RANK else len(_ALARM_RANK)
+    rb = _ALARM_RANK.index(b) if b in _ALARM_RANK else len(_ALARM_RANK)
+    return a if ra <= rb else b
+
+
 def decide_case_outcome(
     packs: Sequence[EvidencePack],
     report: DisagreementReport,
     proposal: Proposal | None,
     exec_result: ExecResult | None,
+    alarm: StopReason | None = None,
 ) -> tuple[CaseStatus, StopReason]:
+    """`alarm` is an alarm found outside the packs (the audit log, or a worker that
+    crashed and lost its tool log, rule 7.2.6). When given, the case is ESCALATED with the
+    more serious of it and any pack alarm (POLICY_TAMPERED > DENIED > ESCALATED)."""
     if report.conflicts:
         return CaseStatus.ESCALATED, StopReason.UNRESOLVED_CONFLICT
-    if (alarm := _alarm(packs)) is not None:
-        return alarm
+    pack_alarm = _alarm(packs)
+    if alarm is not None:
+        reason = alarm if pack_alarm is None else _worst(alarm, pack_alarm[1])
+        return CaseStatus.ESCALATED, reason
+    if pack_alarm is not None:
+        return pack_alarm
     if not packs:
         return _ESC
     if all(p.status is PackStatus.FAILED for p in packs):

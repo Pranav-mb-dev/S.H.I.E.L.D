@@ -7,6 +7,7 @@ import sqlite3
 import pytest
 
 from shield.agents.llm.stub import StubBehaviour
+from shield.core.approval import ApprovalError
 from shield.core.clock import FixedClock
 from shield.core.events import EventType
 from shield.core.models import (
@@ -193,7 +194,12 @@ def test_alarmed_case_cannot_execute(home):  # FR-90, decision 14
     # ... but the case is escalated
     assert r.status is CaseStatus.ESCALATED and StopReason.DENIED in r.stop_reasons
     pending = rt.cases.artifact("CASE-B", "pending_action")
-    rt.approvals.decide("CASE-B", pending["action_hash"], "SUPERVISOR-9", True, "INV-01")
+    # I2: the escalated case keeps no live approval; it cannot be approved ...
+    assert rt.approvals.pending("CASE-B") is None
+    assert rt.approvals.status(pending["action_hash"]) == "CANCELLED"
+    with pytest.raises(ApprovalError):
+        rt.approvals.decide("CASE-B", pending["action_hash"], "SUPERVISOR-9", True, "INV-01")
+    # ... and the executor still refuses it
     res = rt.executor.execute("CASE-B", pending["action_hash"])
     assert (res.status, res.stop_reason) == ("REFUSED", StopReason.ESCALATED)
     assert _status_of(home, "ACCT-1001") == "ACTIVE"
@@ -252,7 +258,9 @@ def test_worker_exception_becomes_failed_pack(home):
     assert len(r.workers) == 3
     assert all(w.status is PackStatus.FAILED and w.stop_reason is StopReason.ESCALATED
                for w in r.workers)
-    assert r.status is CaseStatus.FAILED and r.outcome == "FAILED"
+    # I5: a worker exception is an alarm (rule 7.2.6): ESCALATED, not FAILED
+    assert r.status is CaseStatus.ESCALATED and r.outcome == "NO_ACTION_ESCALATED"
+    assert r.stop_reasons[-1] is StopReason.ESCALATED
     assert rt.log.entries(EventType.STOP)
 
 
