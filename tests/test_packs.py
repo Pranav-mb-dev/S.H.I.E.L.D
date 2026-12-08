@@ -389,3 +389,75 @@ def test_item_ids_renumbered_by_code(innocent_nr, blobs, policy):
     assert (c1.evidence_for, c1.evidence_against) == (("e1", "e0"), ())
     blob = canonical_json(pack).decode("utf-8")
     assert "ACCT-0999" not in blob and "FREEZE" not in blob
+
+
+# --- required counterparty profiles derived by code (fix 1, rule 7.2.6) ----------------
+
+CASE_B_CPS = ("ACCT-2001", "ACCT-2002", "ACCT-2003")
+
+
+def _ca_world(ca, orders, profiles):
+    order = _order(orders, Role.COUNTERPARTY_ANALYST)
+    txn = ca.call("query_transactions", TXN)
+    log_ = [_entry(0, "query_transactions", TXN, txn)]
+    outs = {}
+    for i, acct in enumerate(profiles, start=1):
+        args = {"account_id": acct}
+        outs[acct] = ca.call("get_account_profile", args)
+        log_.append(_entry(i, "get_account_profile", args, outs[acct]))
+    items = [{"item_id": f"p{i}", "raw_hash": o.raw_hash, "field_path": "opened_at"}
+             for i, o in enumerate(outs.values())]
+    d = _draft(items, [_claim(tuple(f"p{i}" for i in range(len(outs))),
+                              predicate="NEW_COUNTERPARTIES")])
+    return order, d, tuple(log_)
+
+
+def test_skipped_counterparty_profiles_make_pack_partial(ca, orders, blobs, policy):
+    order, d, log_ = _ca_world(ca, orders, ("ACCT-2001",))
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.PARTIAL
+    assert pack.missing == ("get_account_profile:ACCT-2002", "get_account_profile:ACCT-2003")
+    assert pack.stop_reason is StopReason.DENIED
+    again = finalize_status(pack, order, log_, blobs, policy)
+    assert again.status is PackStatus.PARTIAL and again.missing == pack.missing
+
+
+def test_all_counterparty_profiles_present_is_complete(ca, orders, blobs, policy):
+    order, d, log_ = _ca_world(ca, orders, CASE_B_CPS)
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.COMPLETE and pack.stop_reason is StopReason.COMPLETED
+    assert pack.missing == ()
+
+
+def test_skipped_profile_partial_uses_last_failure(ca, orders, blobs, policy):
+    order, d, log_ = _ca_world(ca, orders, ("ACCT-2001", "ACCT-2003"))
+    log_ = log_ + (_entry(9, "get_account_profile", {"account_id": "ACCT-2002"},
+                          decision="FAILED", stop_reason=StopReason.TOOL_FAILURE),)
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.PARTIAL and pack.stop_reason is StopReason.TOOL_FAILURE
+    assert pack.missing == ("get_account_profile:ACCT-2002",)
+
+
+def test_failed_pack_stays_failed_with_skipped_profiles(ca, orders, blobs, policy):
+    order, d, log_ = _ca_world(ca, orders, ("ACCT-2001",))
+    d.update(status="FAILED", stop_reason="TOOL_FAILURE")
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.FAILED and pack.stop_reason is StopReason.TOOL_FAILURE
+
+
+def test_non_counterparty_profile_does_not_count(ca, orders, blobs, policy):
+    # a profile for an account that is not an inbound counterparty does not satisfy the set
+    order, d, log_ = _ca_world(ca, orders, ("ACCT-2001", "ACCT-2002", "ACCT-1001"))
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.PARTIAL
+    assert pack.missing == ("get_account_profile:ACCT-2003",)
+
+
+def test_unreadable_transactions_blob_is_not_complete(ca, orders, blobs, policy):
+    order, d, log_ = _ca_world(ca, orders, CASE_B_CPS)
+    fake = "f" * 64
+    log_ = log_ + (ToolLogEntry(call_index=9, tool="query_transactions", args_hash="a" * 64,
+                                decision="ALLOWED", raw_hash=fake),)
+    pack = validate_pack(d, order, log_, blobs, policy)
+    assert pack.status is PackStatus.PARTIAL
+    assert "query_transactions:UNREADABLE" in pack.missing

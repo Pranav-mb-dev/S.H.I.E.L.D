@@ -95,3 +95,10 @@ def test_exec_mapping():
     assert d(ps, prop(), ex("DUPLICATE")) == (CaseStatus.COMPLETE, S.DUPLICATE_ACTION)
     assert d(ps, prop(), ex("CONFIRMED")) == (CaseStatus.COMPLETE, S.COMPLETED)
     assert d(ps, prop(), None) == (CaseStatus.ESCALATED, S.ESCALATED)
+
+
+def test_profile_gap_partial_never_closes_no_action():  # fix 1: PARTIAL with DENIED fallback
+    ps = [pk("W1"), pk("W2", PackStatus.PARTIAL, S.DENIED)]
+    assert d(ps, prop(ActionType.NONE)) == (CaseStatus.PARTIAL, S.DENIED)
+    assert d(ps, None) == (CaseStatus.PARTIAL, S.DENIED)
+    assert d(ps, prop(), ex("PENDING_APPROVAL")) == (CaseStatus.ESCALATED, S.ESCALATED)

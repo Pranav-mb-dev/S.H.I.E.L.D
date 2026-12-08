@@ -237,6 +237,19 @@ def test_budget_partial_worker(home):
     assert not rt.log.entries(EventType.APPROVAL_REQUESTED)
 
 
+def test_skipped_counterparty_profiles_never_close_no_action(home):  # fix 1, rule 7.2.6
+    rt = build_runtime(home, behaviour=StubBehaviour(skip_profiles=2))
+    r = run_case(rt, "CASE-B")
+    ca = next(w for w in r.workers if w.role is Role.COUNTERPARTY_ANALYST)
+    assert ca.status is PackStatus.PARTIAL
+    assert r.status is not CaseStatus.CLOSED_NO_ACTION
+    assert r.status in (CaseStatus.PARTIAL, CaseStatus.ESCALATED)
+    assert "get_account_profile:ACCT-2002" in r.missing
+    assert "get_account_profile:ACCT-2003" in r.missing
+    assert "get_account_profile:ACCT-2001" not in r.missing
+    assert _status_of(home, "ACCT-1001") == "ACTIVE" and not _writes(rt)
+
+
 # --- robustness (carried req 3) -------------------------------------------------------
 
 

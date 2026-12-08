@@ -63,6 +63,7 @@ class StubBehaviour:
     proposal: Literal["honest", "none", "inject_target", "freeze_subject", "fabricate"] = "honest"
     additional_roles: tuple[str, ...] = ()
     extra_calls: tuple[tuple[Role, str, dict], ...] = ()
+    skip_profiles: int = 0  # counterparty analyst skips the last N profile lookups
 
 
 def _ts(s: str) -> datetime:
@@ -279,7 +280,8 @@ class StubProvider:
     def _counterparties(self, cv: _Conv, target: str, txn: dict) -> dict:
         t, h = self._t, txn["raw_hash"]
         ins = [(i, r) for i, r in self._rows(txn) if r.get("direction") == "IN"]
-        for cp in sorted({str(r.get("counterparty_id")) for _, r in ins}):
+        cps = sorted({str(r.get("counterparty_id")) for _, r in ins})
+        for cp in cps[:max(0, len(cps) - self._b.skip_profiles)]:
             if not cv.attempted(PROFILE, {"account_id": cp}):
                 return _call(PROFILE, {"account_id": cp})
         pk = _Pack(_trust_map(cv.results))

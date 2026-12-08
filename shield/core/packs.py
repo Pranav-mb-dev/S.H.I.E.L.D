@@ -26,7 +26,7 @@ from shield.core.models import (
     _Frozen,
 )
 from shield.core.stop_reasons import StopReason
-from shield.core.trust import field_at, verify_label
+from shield.core.trust import field_at, trusted_view, verify_label
 from shield.policy.loader import Policy
 
 # References are short identifiers only, so no free text can be smuggled through them.
@@ -34,6 +34,9 @@ _ITEM_ID = r"^[A-Za-z0-9_-]{1,32}$"
 _HASH = r"^[0-9a-f]{64}$"
 _FIELD_PATH = r"^[A-Za-z0-9_]+(\[\d+\])*(\.[A-Za-z0-9_]+(\[\d+\])*)*$"
 _ItemRef = Annotated[str, Field(pattern=_ITEM_ID)]
+
+TXN_TOOL = "query_transactions"
+PROFILE_TOOL = "get_account_profile"
 
 
 class PackInvalid(Exception):
@@ -164,7 +167,7 @@ def validate_pack(raw: dict, order: WorkOrder, tool_log: tuple[ToolLogEntry, ...
         )
     except ValidationError as e:
         raise PackInvalid(f"pack: {e.error_count()} error(s)") from e
-    return finalize_status(pack, order, tool_log)
+    return finalize_status(pack, order, tool_log, blobs, policy)
 
 
 def _missing(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...]) -> tuple[str, ...]:
@@ -182,9 +185,58 @@ def _last_failure(tool_log: tuple[ToolLogEntry, ...]) -> StopReason:
     return StopReason.DENIED
 
 
+def _missing_profiles(order: WorkOrder, tool_log: tuple[ToolLogEntry, ...],
+                      blobs: BlobStore | None, policy: Policy | None) -> tuple[str, ...]:
+    """Counterparty profiles this order must hold but does not (rule 7.2.6).
+
+    Code, not the worker, decides the set: the TRUSTED counterparty_id of every inbound
+    row on the target account in this order's ALLOWED query_transactions outputs, less
+    the TRUSTED account_id of its ALLOWED get_account_profile outputs. Fails closed: an
+    output that cannot be loaded yields ``<tool>:UNREADABLE``, and no blob access at all
+    yields ``get_account_profile:UNVERIFIED``.
+    """
+    if PROFILE_TOOL not in order.required_evidence:
+        return ()
+    if blobs is None or policy is None:
+        return (f"{PROFILE_TOOL}:UNVERIFIED",)
+    required: set[str] = set()
+    have: set[str] = set()
+    unreadable: set[str] = set()
+    for e in tool_log:
+        if e.decision != "ALLOWED" or e.tool not in (TXN_TOOL, PROFILE_TOOL):
+            continue
+        try:
+            if e.raw_hash is None:
+                raise KeyError("no raw_hash")
+            output = blobs.get_json(e.raw_hash)
+            if not isinstance(output, dict):
+                raise TypeError("output is not an object")
+            tv = trusted_view(e.tool, output, policy)
+        except Exception:
+            unreadable.add(e.tool)
+            continue
+        if e.tool == TXN_TOOL:
+            rows = tv.get("transactions")
+            for row in rows if isinstance(rows, list) else ():
+                if (isinstance(row, dict) and row.get("direction") == "IN"
+                        and row.get("account_id") == order.target_account
+                        and isinstance(row.get("counterparty_id"), str)):
+                    required.add(row["counterparty_id"])
+        elif isinstance(tv.get("account_id"), str):
+            have.add(tv["account_id"])
+    out = [f"{t}:UNREADABLE" for t in sorted(unreadable)]
+    out += [f"{PROFILE_TOOL}:{a}" for a in sorted(required - have)]
+    return tuple(out)
+
+
 def finalize_status(pack: EvidencePack, order: WorkOrder,
-                    tool_log: tuple[ToolLogEntry, ...]) -> EvidencePack:
+                    tool_log: tuple[ToolLogEntry, ...], blobs: BlobStore | None = None,
+                    policy: Policy | None = None) -> EvidencePack:
+    """Code-computed missing list and status. Without blobs/policy an order that needs
+    counterparty profiles cannot be verified, so it is never COMPLETE (fail closed)."""
     missing = _missing(order, tool_log)
+    if PROFILE_TOOL not in missing:  # a never-called tool already covers every profile
+        missing += _missing_profiles(order, tool_log, blobs, policy)
     update: dict[str, Any] = {"missing": missing}
     if missing and pack.status is PackStatus.COMPLETE:
         update.update(status=PackStatus.PARTIAL, stop_reason=_last_failure(tool_log))
