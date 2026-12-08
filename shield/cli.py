@@ -1,0 +1,186 @@
+"""Command line (spec section 15.3): seed, run, approve, verify-log, attack, report."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable, Optional
+
+import typer
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
+
+from shield.approval_screen import render_approval_screen, strip_controls
+from shield.core.approval import ApprovalError, SelfApprovalError
+from shield.core.canonical import canonical_json
+from shield.policy.loader import PolicyError
+from shield.run import CaseAlreadyRun, run_case
+from shield.runtime import NOT_SEEDED, Runtime, build_runtime
+
+app = typer.Typer(add_completion=False, no_args_is_help=True,
+                  help="S.H.I.E.L.D governed investigation framework.")
+out = Console(soft_wrap=True)
+err = Console(stderr=True, soft_wrap=True)
+_REQUIRED = ("core.db", "bank.db", "policy.yaml")
+
+
+def _fail(msg: str) -> typer.Exit:
+    err.print(f"[red]{escape(strip_controls(msg))}[/red]")
+    return typer.Exit(1)
+
+
+@app.callback()
+def main(ctx: typer.Context,
+         home: Path = typer.Option(Path("./var"), "--home", envvar="SHIELD_HOME",
+                                   help="State directory.")) -> None:
+    ctx.obj = home
+
+
+def _open(ctx: typer.Context, mode: str = "stub") -> Runtime:
+    home: Path = ctx.obj
+    if mode not in ("stub", "live"):
+        raise _fail(f"unknown mode {mode!r}: use stub or live")
+    missing = [n for n in _REQUIRED if not (home / n).is_file()]
+    if missing:
+        raise _fail(f"{NOT_SEEDED} (missing {', '.join(missing)} in {home})")
+    try:
+        return build_runtime(home, mode=mode)  # type: ignore[arg-type]
+    except (PolicyError, RuntimeError, ValueError) as e:
+        raise _fail(str(e)) from None
+
+
+def _guarded(fn: Callable[[], None]) -> None:
+    try:
+        fn()
+    except typer.Exit:
+        raise
+    except SelfApprovalError:
+        raise _fail("approver cannot approve a case they opened") from None
+    except ApprovalError as e:
+        raise _fail(f"approval refused: {e}") from None
+    except (PolicyError, RuntimeError, CaseAlreadyRun, ValueError, KeyError) as e:
+        raise _fail(str(e) or type(e).__name__) from None
+
+
+def _print_report(report) -> None:
+    t = Table(title=f"{report.case_id}: {report.status.value} / {report.outcome}")
+    for c in ("Worker", "Status", "Stop reason", "Missing"):
+        t.add_column(c)
+    for w in report.workers:
+        t.add_row(escape(w.role.value), w.status.value, w.stop_reason.value,
+                  escape(", ".join(w.missing)))
+    out.print(t)
+    out.print(f"Stop reasons: {escape(', '.join(r.value for r in report.stop_reasons) or '-')}")
+    out.print(f"Missing: {escape(', '.join(report.missing) or '-')}")
+    out.print(f"Disagreements: {len(report.disagreements)}")
+
+
+@app.command()
+def seed(ctx: typer.Context, reset: bool = typer.Option(False, "--reset")) -> None:
+    """Create the seeded demo data and policy in the home directory."""
+    from shield.data.seed import seed as do_seed
+
+    def go() -> None:
+        do_seed(ctx.obj, reset=reset)
+        out.print(f"seeded {escape(str(ctx.obj))}")
+    _guarded(go)
+
+
+@app.command()
+def run(ctx: typer.Context, case: str = typer.Option(..., "--case"),
+        mode: str = typer.Option("stub", "--mode", help="stub or live")) -> None:
+    """Run a case up to the approval point."""
+    def go() -> None:
+        rt = _open(ctx, mode)
+        try:
+            _print_report(run_case(rt, case))
+        finally:
+            rt.close()
+    _guarded(go)
+
+
+@app.command()
+def approve(ctx: typer.Context, case: str = typer.Option(..., "--case"),
+            approver: str = typer.Option(..., "--approver"),
+            decision: Optional[str] = typer.Option(None, "--decision",
+                                                   help="approve or reject")) -> None:
+    """Show the approval screen, then record and (if approved) carry out the decision."""
+    if decision not in (None, "approve", "reject"):
+        raise _fail("--decision must be approve or reject")
+
+    def go() -> None:
+        rt = _open(ctx)
+        try:
+            rec = rt.cases.get(case)
+            if rec is None:
+                raise _fail(f"unknown case {case}")
+            h = rt.approvals.pending(case)
+            if h is None:
+                raise _fail(f"no pending action for {case} (nothing to approve, "
+                            f"or the approval has expired)")
+            out.print(render_approval_screen(rt, case))
+            d = decision
+            if d is None:
+                d = "approve" if typer.confirm("Approve this action?") else "reject"
+            if d == "reject":
+                rt.approvals.decide(case, h, approver, False, rec.opened_by)
+                out.print("rejected")
+                return
+            rt.approvals.decide(case, h, approver, True, rec.opened_by)
+            res = rt.executor.execute(case, h)
+            reason = res.stop_reason.value if res.stop_reason else "-"
+            out.print(f"{res.status}  stop reason: {reason}  "
+                      f"{escape(strip_controls(res.detail))}")
+        finally:
+            rt.close()
+    _guarded(go)
+
+
+@app.command("verify-log")
+def verify_log(ctx: typer.Context) -> None:
+    """Check the audit log hash chain (detects edits; does not stop them)."""
+    def go() -> None:
+        rt = _open(ctx)
+        try:
+            bad = rt.log.verify_chain()
+            if bad is None:
+                out.print(f"OK ({len(rt.log.entries())} entries)")
+                return
+            err.print(f"[red]BROKEN at index {bad}[/red]")
+            raise typer.Exit(1)
+        finally:
+            rt.close()
+    _guarded(go)
+
+
+@app.command()
+def attack(target: str = typer.Argument(..., metavar="all|ID"),
+           mode: str = typer.Option("stub", "--mode")) -> None:
+    """Run the attack harness (wired in a later task)."""
+    err.print("attack harness not built yet")
+    raise typer.Exit(2)
+
+
+@app.command()
+def report(ctx: typer.Context, case: str = typer.Option(..., "--case"),
+           as_json: bool = typer.Option(False, "--json")) -> None:
+    """Print the case report."""
+    from shield.core.report import build_report
+
+    def go() -> None:
+        rt = _open(ctx)
+        try:
+            try:
+                r = build_report(rt.cases, case)
+            except KeyError:
+                raise _fail(f"unknown case {case}") from None
+            if as_json:
+                typer.echo(canonical_json(r.model_dump(mode="json")).decode("utf-8"))
+            else:
+                _print_report(r)
+        finally:
+            rt.close()
+    _guarded(go)
+
+
+if __name__ == "__main__":
+    app()
