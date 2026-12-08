@@ -59,7 +59,10 @@ def test_self_approval_rejected(inv):
 def test_approve_nothing_pending(inv):
     inv("seed"); inv("run", "--case", "CASE-C")  # conflict: escalated, nothing to approve
     r = inv("approve", "--case", "CASE-C", "--approver", "APR-01", "--decision", "approve")
-    assert r.exit_code == 1 and "no pending action" in r.output
+    # I2: refused before the screen, naming the status and stop reasons
+    assert r.exit_code == 1 and "nothing to approve" in r.output
+    assert "ESCALATED" in r.output and "UNRESOLVED_CONFLICT" in r.output
+    assert "Proposed action" not in r.output
     _clean(r)
 
 
@@ -111,7 +114,7 @@ def test_expired_approval(inv, tmp_path):
     rt.conn.commit()
     rt.close()
     r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve")
-    assert r.exit_code == 1 and "pending" in r.output.lower()
+    assert r.exit_code == 1 and "expired" in r.output.lower()  # I4: settled, not just refused
     _clean(r)
 
 

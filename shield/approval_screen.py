@@ -77,7 +77,13 @@ def render_approval_screen(rt: Runtime, case_id: str) -> Group:
     parts.append(_heading(H_ACTION))
     if isinstance(pa, dict):
         t = Table.grid(padding=(0, 2))
-        for k, v in (("Action", pa.get("action")), ("Target", pa.get("target")),
+        t.add_column(no_wrap=True)
+        t.add_column(no_wrap=False, overflow="fold")  # the action hash is never truncated
+        status = rt.cases.status(case_id)
+        reasons = ", ".join(r.value for r in rt.cases.stop_reasons(case_id)) or "-"
+        for k, v in (("Case status", status.value if status else "unknown"),
+                     ("Stop reasons", reasons),
+                     ("Action", pa.get("action")), ("Target", pa.get("target")),
                      ("Action hash", pa.get("action_hash")),
                      ("Expires", _expiry(rt, str(pa.get("action_hash")))),
                      ("State when requested", pa.get("state_at_request"))):

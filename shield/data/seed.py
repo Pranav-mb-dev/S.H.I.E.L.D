@@ -72,7 +72,8 @@ def seed(home: Path, reset: bool = False) -> None:
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
     if reset:
-        for n in ("bank.db", "core.db", "policy.yaml"):
+        for n in ("bank.db", "bank.db-wal", "bank.db-shm", "core.db", "core.db-wal",
+                  "core.db-shm", "policy.yaml"):
             (home / n).unlink(missing_ok=True)
     conn = sqlite3.connect(home / "bank.db")
     try:

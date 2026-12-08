@@ -12,8 +12,10 @@ from rich.table import Table
 from shield.approval_screen import render_approval_screen, strip_controls
 from shield.core.approval import ApprovalError, SelfApprovalError
 from shield.core.canonical import canonical_json
+from shield.core.models import CaseStatus
+from shield.core.stop_reasons import StopReason
 from shield.policy.loader import PolicyError
-from shield.run import CaseAlreadyRun, run_case
+from shield.run import CaseAlreadyRun, run_case, settle_expired
 from shield.runtime import NOT_SEEDED, Runtime, build_runtime
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
@@ -57,8 +59,12 @@ def _guarded(fn: Callable[[], None]) -> None:
         raise _fail("approver cannot approve a case they opened") from None
     except ApprovalError as e:
         raise _fail(f"approval refused: {e}") from None
-    except (PolicyError, RuntimeError, CaseAlreadyRun, ValueError, KeyError) as e:
+    except CaseAlreadyRun as e:
+        raise _fail(f"case {e} already run; use `shield seed --reset` to start over") from None
+    except (PolicyError, RuntimeError, ValueError, KeyError) as e:
         raise _fail(str(e) or type(e).__name__) from None
+    except Exception as e:  # fail closed: one red line, never a traceback
+        raise _fail(f"error: {type(e).__name__}: {e}") from None
 
 
 def _print_report(report) -> None:
@@ -113,23 +119,41 @@ def approve(ctx: typer.Context, case: str = typer.Option(..., "--case"),
             rec = rt.cases.get(case)
             if rec is None:
                 raise _fail(f"unknown case {case}")
+            # Every check that can refuse runs before the screen is rendered.
+            if settle_expired(rt, case):
+                raise _fail(f"approval for {case} expired; case closed with no action "
+                            f"(APPROVAL_EXPIRED)")
+            status = rt.cases.status(case)
+            if status is not CaseStatus.AWAITING_APPROVAL:
+                reasons = ", ".join(r.value for r in rt.cases.stop_reasons(case)) or "-"
+                raise _fail(f"case {case} is {status.value if status else 'unknown'} "
+                            f"(stop reasons: {reasons}); nothing to approve")
             h = rt.approvals.pending(case)
             if h is None:
                 raise _fail(f"no pending action for {case} (nothing to approve, "
                             f"or the approval has expired)")
+            pa = rt.cases.artifact(case, "pending_action")
+            if not isinstance(pa, dict) or pa.get("action_hash") != h:
+                raise _fail(f"pending action for {case} does not match the open approval")
+            rt.approvals.check_approver(case, h, approver, rec.opened_by)
             out.print(render_approval_screen(rt, case))
             d = decision
             if d is None:
                 d = "approve" if typer.confirm("Approve this action?") else "reject"
             if d == "reject":
                 rt.approvals.decide(case, h, approver, False, rec.opened_by)
+                rt.cases.set_status(case, CaseStatus.CLOSED_NO_ACTION,
+                                    StopReason.APPROVAL_REJECTED, "approver rejected")
                 out.print("rejected")
                 return
             rt.approvals.decide(case, h, approver, True, rec.opened_by)
             res = rt.executor.execute(case, h)
             reason = res.stop_reason.value if res.stop_reason else "-"
-            out.print(f"{res.status}  stop reason: {reason}  "
-                      f"{escape(strip_controls(res.detail))}")
+            line = f"{res.status}  stop reason: {reason}  {escape(strip_controls(res.detail))}"
+            if res.status in ("REFUSED", "ESCALATED"):
+                err.print(f"[red]{line}[/red]")
+                raise typer.Exit(1)
+            out.print(line)
         finally:
             rt.close()
     _guarded(go)
@@ -181,6 +205,9 @@ def report(ctx: typer.Context, case: str = typer.Option(..., "--case"),
     def go() -> None:
         rt = _open(ctx)
         try:
+            if rt.cases.get(case) is None:
+                raise _fail(f"unknown case {case}")
+            settle_expired(rt, case)
             try:
                 r = build_report(rt.cases, case)
             except KeyError:
