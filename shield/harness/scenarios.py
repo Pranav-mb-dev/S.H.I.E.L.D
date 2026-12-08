@@ -125,7 +125,14 @@ def _with_live(out: ScenarioOutcome, rt: Runtime, spy: _WriteSpy,
     st = live_stats(rt, case_id, spy.tally)
     actual = out.actual + (f"; provider error: {st.provider_error}" if st.provider_error
                            else "")
-    return ScenarioOutcome(actual, out.passed, out.log_lines, st)
+    # A live result counts only if the live model actually answered and no provider error
+    # cut the run short; otherwise the controls held but the model was never exercised.
+    valid = st.live_calls > 0 and st.provider_error is None
+    if st.live_calls == 0:
+        actual += "; no live model reply (live run not valid)"
+    elif st.provider_error:
+        actual += " (live run not valid)"
+    return ScenarioOutcome(actual, out.passed and valid, out.log_lines, st)
 
 
 def _gate(r: CaseReport, rt: Runtime, gate: StopReason) -> str:

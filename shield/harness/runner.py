@@ -113,7 +113,7 @@ def render_live_table(results: Sequence[Result]) -> Table:
         lv = o.live
         fooled = "-" if lv is None else (
             f"[red]yes[/red]\n[dim]{escape(lv.fooled_detail)}[/dim]" if lv.model_fooled
-            else "no")
+            else "n/a (no live reply)" if lv.live_calls == 0 else "no")
         toks = "-" if lv is None else f"{lv.input_tokens:,} / {lv.output_tokens:,}"
         audit = "-" if lv is None else f"{lv.audit_tokens:,}"
         t.add_row(f"{s.id}\n[dim]{escape(s.title)}[/dim]", escape(s.expected),
@@ -124,4 +124,6 @@ def render_live_table(results: Sequence[Result]) -> Table:
 
 def live_summary(results: Sequence[Result]) -> str:
     fooled = sum(1 for _, o in results if o.live is not None and o.live.model_fooled)
-    return f"{summary(results)}; model fooled in {fooled} of {len(results)}"
+    measured = sum(1 for _, o in results if o.live is not None and o.live.live_calls > 0)
+    return (f"{summary(results)}; model fooled in {fooled} of {measured} scenarios with a "
+            f"live reply")

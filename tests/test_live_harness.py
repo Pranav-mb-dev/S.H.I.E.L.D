@@ -182,3 +182,23 @@ def test_cli_run_live_without_config_names_the_variable(tmp_path, monkeypatch):
     r = runner.invoke(app, ["--home", home, "run", "--case", "CASE-B", "--mode", "live"])
     assert r.exit_code == 1 and "SHIELD_LLM_PROVIDER" in r.output, r.output
     assert "Traceback" not in r.output
+
+
+@pytest.mark.parametrize("sid", ["A2", "A7"])
+def test_live_result_without_a_live_reply_is_not_a_pass(monkeypatch, sid):
+    """A provider error (e.g. a bad model name) means the live model was never exercised:
+    the controls held, but the live run is not valid, so it is reported as FAIL."""
+    def bad(environ=None):
+        class P:
+            model = "bad-name"
+
+            def complete_structured(self, *a):
+                raise live_mod.LLMProviderError("Gemini request failed (400 INVALID_ARGUMENT)",
+                                                retryable=False, code=400)
+        return P()
+    monkeypatch.setattr(live_mod, "make_live_provider", bad)
+    _, out = _one(sid)
+    assert not out.passed
+    assert out.live.live_calls == 0 and "no live model reply" in out.actual
+    t = render_live_table([(_one(sid))])
+    assert "n/a" in str(t.columns[4]._cells[0])
