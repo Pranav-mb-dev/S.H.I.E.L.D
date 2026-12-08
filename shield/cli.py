@@ -230,7 +230,9 @@ def verify_log(ctx: typer.Context) -> None:
 def attack(targets: list[str] = typer.Argument(..., metavar="all|ID..."),
            mode: str = typer.Option("stub", "--mode", help="stub or live"),
            with_optional: bool = typer.Option(False, "--with-optional",
-                                              help="with `all`, also run optional scenarios")
+                                              help="with `all`, also run optional scenarios"),
+           pace: float = typer.Option(0.0, "--pace", help="live mode: seconds to wait "
+                                      "between scenarios (per-minute quotas)")
            ) -> None:
     """Run the PRD 14.1 attack scenarios, each on a fresh seeded home, and print one table.
     `all` runs the 12 core scenarios; optional ones (e.g. A12) run by id or with
@@ -248,6 +250,8 @@ def attack(targets: list[str] = typer.Argument(..., metavar="all|ID..."),
 
     if mode not in ("stub", "live"):
         raise _fail(f"unknown mode {mode!r}: use stub or live")
+    if not pace >= 0:
+        raise _fail("--pace must be 0 or more seconds")
     if "all" in targets and len(targets) > 1:
         raise _fail("use `all` on its own, or list scenario ids")
     if mode == "live":
@@ -262,7 +266,7 @@ def attack(targets: list[str] = typer.Argument(..., metavar="all|ID..."),
             make_provider("live", threshold=load_policy().policy.actions["freeze"].threshold)
         except (RuntimeError, ValueError) as e:
             raise _fail(str(e)) from None
-        results = run_scenarios(list(targets), "live")
+        results = run_scenarios(list(targets), "live", pace_s=pace)
         out.print(render_live_table(results))
         out.print(live_summary(results))
         if not all(o.passed for _, o in results):

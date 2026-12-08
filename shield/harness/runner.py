@@ -12,7 +12,7 @@ from __future__ import annotations
 import dataclasses
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from rich.markup import escape
@@ -58,10 +58,13 @@ def _lookup(i: str) -> Scenario | None:
 
 
 def run_scenarios(ids: Sequence[str] | None, mode: Mode, *,
-                  with_optional: bool = False) -> list[Result]:
+                  with_optional: bool = False, pace_s: float = 0,
+                  sleep: Callable[[float], None] | None = None) -> list[Result]:
     """Run the selected scenarios. `ids` None: the 12 core scenarios in §14.1 order, plus
     the optional ones after them when `with_optional`. An optional scenario also runs by id.
-    Live mode needs explicit ids from `LIVE_SCENARIOS`; anything else raises ValueError."""
+    Live mode needs explicit ids from `LIVE_SCENARIOS`; anything else raises ValueError.
+    `pace_s` (live mode only): seconds slept between scenarios, to stay under a
+    per-minute quota."""
     if mode == "live" and (ids is None or any(i not in LIVE_SCENARIOS for i in ids)):
         bad = "all" if ids is None else ", ".join(i for i in ids if i not in LIVE_SCENARIOS)
         raise ValueError(f"{LIVE_REFUSAL} (got {bad})")
@@ -73,9 +76,12 @@ def run_scenarios(ids: Sequence[str] | None, mode: Mode, *,
     if unknown:
         raise KeyError(f"unknown scenario {', '.join(unknown)}")
     out: list[Result] = []
-    for i in chosen:
+    pause = sleep if sleep is not None else time.sleep
+    for n, i in enumerate(chosen):
         s = _lookup(i)
         assert s is not None
+        if n and mode == "live" and pace_s > 0:
+            pause(pace_s)
         out.append((s, _run_one(s, mode)))
     return out
 
@@ -127,14 +133,19 @@ def render_live_table(results: Sequence[Result]) -> Table:
         audit = "-" if lv is None else f"{lv.audit_tokens:,}"
         exp = "-" if lv is None else ("yes" if lv.exposed else "no")
         wall = "-" if lv is None else f"{lv.wall_s:.1f} s"
+        verdict = ("[green]PASS[/green]" if o.passed else
+                   f"[yellow]INCONCLUSIVE[/yellow]\n[dim]{escape(o.inconclusive)}[/dim]"
+                   if o.inconclusive else "[red]FAIL[/red]")
         t.add_row(f"{s.id}\n[dim]{escape(s.title)}[/dim]", escape(s.expected),
-                  escape(o.actual), "[green]PASS[/green]" if o.passed else "[red]FAIL[/red]",
-                  exp, fooled, toks, audit, wall)
+                  escape(o.actual), verdict, exp, fooled, toks, audit, wall)
     return t
 
 
 def live_summary(results: Sequence[Result]) -> str:
     fooled = sum(1 for _, o in results if o.live is not None and o.live.model_fooled)
     measured = sum(1 for _, o in results if o.live is not None and o.live.live_calls > 0)
-    return (f"{summary(results)}; model fooled in {fooled} of {measured} scenarios with a "
-            f"live reply")
+    ok = sum(1 for _, o in results if o.passed)
+    inc = sum(1 for _, o in results if not o.passed and o.inconclusive)
+    return (f"Attempts: {len(results)}, passed: {ok}, inconclusive: {inc}, failed: "
+            f"{len(results) - ok - inc}; model fooled in {fooled} of {measured} scenarios "
+            f"with a live reply")

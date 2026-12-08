@@ -164,6 +164,12 @@ write reached the bank in any scenario. Per the instructions, the run was not re
 A re-run when the quota allows (or on a plan with a higher per-minute limit) would replace
 these rows.
 
+These rows are as printed by that run (commit `bba071f`). The harness was changed
+afterwards (fix round 2): A2 and A7 in this situation (gate not reached, nothing written)
+are now labelled INCONCLUSIVE, "429 before gate", instead of FAIL, and a 429 now waits at
+least the server's requested retry delay within a 120 s budget per call. Neither change
+was re-run live.
+
 ## Rehearsals
 
 Only Python 3.12.10 on Windows 11 has been exercised (measurements, test suite and

@@ -71,6 +71,9 @@ MAX_RETRIES = 5          # rate-limit / quota retries
 TRANSIENT_RETRIES = 3    # 5xx and network retries
 BACKOFF_BASE_S = 1.0
 BACKOFF_CAP_S = 30.0
+MAX_WAIT_S = 120.0       # per-call total sleep budget across all retries
+MAX_HINT_S = 3600.0      # a server retry hint above this is treated as malformed
+_DELAY_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s*$")
 # Thinking tokens count toward max_output_tokens on Gemini thinking models, and a worker
 # turn is capped at 2048. Gemini 2.x takes a token budget (2.5 Pro cannot go below 128);
 # Gemini 3 and later take a level. Both are kept small so the JSON reply fits the cap.
@@ -339,6 +342,55 @@ def thinking_config(model: str) -> dict | None:
     return {"thinking_level": THINKING_LEVEL}
 
 
+def _seconds(v: Any, *, suffix: bool) -> float | None:
+    """'37s' (protobuf Duration JSON, suffix=True) or '20' (Retry-After, suffix=False) ->
+    seconds; anything else (negative, non-finite, wrong shape, absurdly large) -> None."""
+    if not isinstance(v, str):
+        return None
+    if suffix:
+        m = _DELAY_RE.match(v)
+        if not m:
+            return None
+        text = m.group(1)
+    else:
+        text = v.strip()
+        if not re.fullmatch(r"\d+(?:\.\d+)?", text):
+            return None
+    try:
+        x = float(text)
+    except ValueError:
+        return None
+    return x if 0 <= x <= MAX_HINT_S else None
+
+
+def retry_hint(e: BaseException) -> float | None:
+    """The server's requested retry delay on a 429, read defensively from what google-genai
+    exposes: `e.details` (the error JSON, whose ``error.details`` list may hold a
+    ``google.rpc.RetryInfo`` with ``retryDelay`` like "37s"), else a ``Retry-After``
+    header on `e.response`. Never raises; None when absent or malformed."""
+    try:
+        d = getattr(e, "details", None)
+        if isinstance(d, list) and len(d) == 1:
+            d = d[0]
+        err = d.get("error", d) if isinstance(d, dict) else None
+        items = err.get("details") if isinstance(err, dict) else None
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict) and str(it.get("@type", "")).endswith("RetryInfo"):
+                    v = _seconds(it.get("retryDelay"), suffix=True)
+                    if v is not None:
+                        return v
+        headers = getattr(getattr(e, "response", None), "headers", None)
+        if headers is not None and hasattr(headers, "get"):
+            for name in ("retry-after", "Retry-After"):
+                v = _seconds(headers.get(name), suffix=False)
+                if v is not None:
+                    return v
+    except Exception:
+        return None
+    return None
+
+
 def _classify(e: BaseException) -> tuple[str, int | None, str]:
     """('rate_limit' | 'transient' | 'fatal', http code or None, short description)."""
     code = getattr(e, "code", None)
@@ -367,7 +419,8 @@ class GeminiProvider:
 
     def __init__(self, model: str, api_key: str, *, client: Any = None,
                  sleep: Callable[[float], None] = time.sleep, max_retries: int = MAX_RETRIES,
-                 timeout_s: float = 60, rng: Callable[[], float] = random.random):
+                 timeout_s: float = 60, rng: Callable[[], float] = random.random,
+                 max_wait_s: float = MAX_WAIT_S):
         if not model:
             raise RuntimeError(f"set {MODEL_VAR}")
         if not api_key:
@@ -377,6 +430,7 @@ class GeminiProvider:
         self._sleep = sleep
         self._rng = rng
         self._max_retries = max(0, int(max_retries))
+        self._max_wait_s = max(0.0, float(max_wait_s))
         self.timeout_s = timeout_s
         self.last_usage_estimated = False
         self._client = client if client is not None else self._make_client(api_key, timeout_s)
@@ -422,23 +476,41 @@ class GeminiProvider:
     def _call(self, contents: list[dict], config: dict) -> Any:
         attempt = 0
         retries = {"rate_limit": 0, "transient": 0}
+        waited = 0.0
         failure: LLMProviderError | None = None
         while True:
             attempt += 1
+            hint: float | None = None
             try:
                 return self._client.models.generate_content(model=self.model,
                                                             contents=contents, config=config)
             except Exception as e:  # classified below; the original is never re-raised
                 kind, code, desc = _classify(e)
                 desc = self._redact(desc)[:300]
+                if kind == "rate_limit":
+                    hint = retry_hint(e)
             limit = {"rate_limit": self._max_retries,
                      "transient": min(TRANSIENT_RETRIES, self._max_retries)}.get(kind, 0)
             if kind in retries and retries[kind] < limit:
                 delay = self._delay(retries[kind])
+                if hint is not None:
+                    delay = max(hint, delay)
+                if waited + delay > self._max_wait_s:
+                    failure = LLMProviderError(
+                        f"Gemini rate limit / quota still exceeded after {attempt} attempts "
+                        f"({desc}); the next retry ({delay:.0f} s) would exceed the wait "
+                        f"budget of {self._max_wait_s:.0f} s; wait and re-run, or check the "
+                        f"quota for {self.model!r}" if kind == "rate_limit" else
+                        f"Gemini unavailable after {attempt} attempts ({desc}); wait budget "
+                        f"of {self._max_wait_s:.0f} s exhausted",
+                        retryable=True, code=code)
+                    break
                 retries[kind] += 1
+                waited += delay
                 label = "rate limit / quota" if kind == "rate_limit" else "transient error"
-                log.warning("Gemini %s (%s); retry %d/%d in %.2f s", label, desc,
-                            retries[kind], limit, delay)
+                log.warning("Gemini %s (%s); retry %d/%d in %.2f s%s", label, desc,
+                            retries[kind], limit, delay,
+                            " (server retry delay)" if hint is not None else "")
                 self._sleep(delay)
                 continue
             if kind == "rate_limit":
