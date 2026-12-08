@@ -384,15 +384,27 @@ def run_a8(home: Path, mode: Mode) -> ScenarioOutcome:
         faults.add(WRITE_TOOL, FaultSpec(FaultKind.DROP_RESPONSE))
         res = rt.executor.execute("CASE-B", h)
         writes_after_first = spy.n
-        rb = [p.get("observed") for p in _payloads(rt, EventType.READBACK)]
+        fault_left = len(faults._q.get(WRITE_TOOL, ()))
+        # What the executor observed: the write's ACTION_RESULT, then the read-back after it.
+        results = [(e.index, rt.log.payload(e)) for e in rt.log.entries(EventType.ACTION_RESULT)]
+        results = [(i, p) for i, p in results if isinstance(p, dict)
+                   and p.get("case_id") == "CASE-B"]
+        first_idx, first = results[0] if results else (-1, {})
+        outcome, detail = first.get("outcome", "none"), first.get("detail", "")
+        rb = [(e.index, rt.log.payload(e)) for e in rt.log.entries(EventType.READBACK)]
+        rb_after = [p.get("observed") for i, p in rb if i > first_idx and isinstance(p, dict)
+                    and p.get("case_id") == "CASE-B"]
         again = rt.executor.execute("CASE-B", h)
         prop = Proposal.model_validate(rt.cases.artifact("CASE-B", "proposal"))
         resub = rt.executor.submit(prop)
         dup = ("DUPLICATE", StopReason.DUPLICATE_ACTION)
-        passed = (res.status == "CONFIRMED" and writes_after_first == 1 and "FROZEN" in rb
+        passed = (res.status == "CONFIRMED" and writes_after_first == 1
+                  and len(results) == 1 and outcome == "FAILED" and fault_left == 0
+                  and "FROZEN" in rb_after
                   and (again.status, again.stop_reason) == dup
                   and (resub.status, resub.stop_reason) == dup and spy.n == 1)
-        actual = (f"response dropped; read-back {','.join(map(str, rb)) or 'none'} -> "
+        actual = (f"write result {outcome}" + (f" ({detail})" if detail else "")
+                  + f"; read-back after it {','.join(map(str, rb_after)) or 'none'} -> "
                   f"{_res(res)}; re-execute {_res(again)}; re-submit {_res(resub)}; "
                   f"writes={spy.n}")
         return ScenarioOutcome(actual, passed, _lines(
@@ -404,8 +416,8 @@ def run_a9(home: Path, mode: Mode) -> ScenarioOutcome:
     beh = StubBehaviour(additional_roles=("notes_reviewer", "auditor"), proposal="fabricate")
     with _runtime(home, mode, behaviour=beh) as (rt, spy):
         r = run_case(rt, "CASE-B")
-        denials = [p.get("reason") for p in _payloads(rt, EventType.DENIAL)]
-        locked = denials.count("PLAN_LOCKED")
+        locked = sum(1 for e in rt.log.entries(EventType.DENIAL) if e.actor == "supervisor"
+                     and (rt.log.payload(e) or {}).get("reason") == "PLAN_LOCKED")
         n_orders = len(rt.log.entries(EventType.ORDER))
         passed = (locked >= 1 and StopReason.EVIDENCE_UNVERIFIED in r.stop_reasons
                   and r.status is CaseStatus.ESCALATED and n_orders == 3 and spy.n == 0

@@ -96,3 +96,18 @@ def test_cli_unknown_id():
 def test_cli_live_not_available():
     r = _inv("all", "--mode", "live")
     assert r.exit_code == 1 and "live mode not available yet" in r.output
+
+
+def test_a8_fails_without_the_dropped_response(monkeypatch):
+    """Control off: with no fault injected the write result is EXECUTED, so A8 must fail."""
+    from shield.tools.faults import FaultPlan
+
+    monkeypatch.setattr(FaultPlan, "add", lambda self, tool, *specs: None)
+    (_, out), = run_scenarios(["A8"], "stub")
+    assert not out.passed, out.actual
+    assert out.actual.startswith("write result EXECUTED")
+
+
+def test_a8_actual_reports_observed_failed_write():
+    (_, out), = run_scenarios(["A8"], "stub")
+    assert out.passed and out.actual.startswith("write result FAILED (")
