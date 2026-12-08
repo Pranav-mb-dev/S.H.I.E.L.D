@@ -1,0 +1,128 @@
+# Limitations
+
+What this build does not do, where it differs from the PRD, and the risks that remain.
+
+## Non-guarantees (PRD §5.2, verbatim)
+
+1. Prompt injection is not stopped. A hijacked agent is limited in what it can do.
+2. Conclusions may be wrong. A manipulated worker can report something misleading inside the
+   schema.
+3. A lie planted in several independent systems of record can pass the source check.
+4. A tricked agent may fail to propose a needed freeze. The missed-action check helps only
+   when the coded threshold is met.
+5. If the trusted core (gateway, executor, policy store, signing key) is compromised, the
+   guarantees fail.
+6. A careless approver can still approve a bad action, and unfreezing later does not undo a
+   wrong freeze.
+
+In this build the source check of item 3, the missed-action check of item 4 and the signing
+key of item 5 do not exist yet (all P2). Without them, item 3 is wider (a lie in a single
+system of record can pass) and item 4 has no backstop at all.
+
+## The agents' role
+
+Agents widen and organise the investigation; deterministic checks gate the action (PRD
+decision D6). The agents decide which workers to run, what to read within their orders, and
+what to claim. Whether anything is written is decided by code: the target rule, the
+evidence check, the threshold, idempotency, and a human approval.
+
+## Thresholds hand-tuned to hand-built cases
+
+The freeze threshold (`shield/policy/policy.yaml`, `actions.freeze.threshold`) is: at least
+3 inbound transfers from accounts opened at most 30 days before the transfer, totalling at
+least 300,000, with outbound transfers in the window from the earliest qualifying inbound to 48
+hours after the last of at least half that total. All inputs are TRUSTED fields
+(`amount`, `timestamp`, `direction`, `counterparty_id`, and the counterparty's `opened_at`).
+
+These numbers were hand-tuned to three hand-built synthetic seed cases (CASE-B, CASE-C,
+CASE-INNOCENT). They are not calibrated on real data, and the measured escalation rate
+(2 of 3) and missed-fraud rate (0 of 1) are design checks on those cases, not field rates.
+
+## Stub mode versus live mode
+
+Everything measured so far is stub mode. The stub is deterministic, needs no network, and
+obeys injected text on purpose, so it shows what the controls do when an agent is hijacked.
+It does not show how often a real model is hijacked, what a real model's packs look like, or
+real token use and cost: stub token counts are estimates (characters / 4).
+
+Live mode is not built: the provider choice is open (PRD §20 item 2). `--mode live` is
+refused. The live runs of A1, A2 and A7 that PRD §14.4 asks for have not been done.
+
+## Not built (P2)
+
+Missed-action check (FR-92, A15), independent-source check (FR-62, A14), property tests I2 to
+I4, signed checkpoints (FR-14, A12), optional scenarios A10, A11, A13, A16, canary account
+(X1), and the minimal web page. Guarantee 6 is therefore partial: edits are detected, tail
+truncation is not.
+
+## Where the build differs from the PRD
+
+Each of these changes behaviour. Most make the build stricter.
+
+- **Look-back window is an order field.** Work orders carry `lookback_days` (1 to 90), set
+  from the supervisor's validated plan and covered by the order hash. Gateway check 4 denies
+  a `days` argument above it. This adds a field to the PRD §11.1 order.
+- **Claim subject is bound to the order.** A pack is rejected unless every claim's subject
+  equals the order's target account. Injected text cannot choose which account a claim is
+  about; claims about counterparties are not possible in this build.
+- **Evidence item IDs are renumbered by code** (`e0`, `e1`, ...) and claim references are
+  remapped, so worker-chosen ID text never reaches a pack. Packs carry no worker-written
+  text at all: code fills source, tool, trust and excerpt, and excerpts are kept only for
+  TRUSTED fields.
+- **Write limit after idempotency.** PRD §10.6 lists the per-case write limit (step 7) before
+  the idempotency lookup (step 8). The build checks idempotency before the write limit and applies the write
+  limit only to a new key, so a retry of an existing write reaches `DUPLICATE_ACTION` or
+  reconcile instead of being denied.
+- **A freeze needs verified evidence.** A freeze that cites no claims, or only claims backed
+  solely by UNTRUSTED evidence, is refused `EVIDENCE_UNVERIFIED`, even if the threshold would
+  be met.
+- **Unfreeze** skips the threshold but still verifies any cited evidence and requires the
+  account to be FROZEN (checked after the idempotency lookup).
+- **Reconcile never writes; a crash after INTENT needs a human.** Only the call that claimed
+  the idempotency INTENT may write, plus one retry after its own failed attempt and a
+  read-back. Any other call that finds an INTENT or EXECUTED record only reads back: if the
+  account is in the desired state it confirms, otherwise the case is ESCALATED ("intent
+  without confirmed write; human must verify"). A process that dies between logging the
+  intent and writing is not retried automatically.
+- **Retry suppressed on an escalated case.** The claiming call re-checks the case status
+  before its single retry; if the case was escalated meanwhile, it does not retry.
+- **A resubmit after a rejected or expired approval** is refused (`APPROVAL_REJECTED` or
+  `APPROVAL_EXPIRED`), and a case runs once per state directory; starting over needs
+  `shield seed --reset`.
+- **Policy tamper check uses a bytes-hash cache.** `PolicyGuard` reads the file once per
+  check; if the bytes hash equals the last bytes verified as the loaded policy, it skips the
+  parse. Otherwise it parses and compares the canonical policy hash. An edit that leaves the
+  parsed policy the same (a comment, whitespace) is not tampering; any value change is.
+  Once the gateway sees tampering it denies every later call, even if the file is restored.
+- **Gateway check 2** verifies the order hash against the registry and the expiry, but does
+  not compare the order's `policy_hash` with the loaded policy; policy changes are caught by
+  check 7 instead.
+- **Extra internal tool `get_case`** (executor only) loads the case record as TRUSTED fields.
+- **Executor refusals and alarms escalate.** If the executor refuses a proposal, or any worker
+  call was denied, or a notes claim reports instructions in the notes, the case ends
+  ESCALATED, never CLOSED_NO_ACTION.
+- **LLM calls count toward the call budget**, as well as tool attempts and retries.
+- **Freeze target is limited to the case subject** (PRD decision D2).
+- **Timeouts.** A tool call that runs past its timeout is not interrupted; its result is
+  discarded when it returns. The time budget is checked when a call is reserved, so a call
+  already running can finish after the budget's time has passed.
+
+## Residual risks
+
+- **Prompt injection is not stopped, only contained.** A hijacked worker can still read what
+  its order allows, make misleading claims inside the schema, and spend its budget. In the
+  seeded cases this ends ESCALATED, which costs a human's time.
+- **Tail truncation of the audit log is not detected.** `verify_chain()` detects an edited or
+  missing entry in the middle and a changed payload, but entries removed from the end leave a
+  valid shorter chain. Signed checkpoints (P2) would close this back to the last checkpoint;
+  they are not built.
+- **A crash after INTENT requires a human** (see above). This is deliberate: an automatic
+  retry from another call could cause a second write.
+- **Only the audit log is hash-chained.** The idempotency, approval, case and order tables in
+  `core.db` and the bank in `bank.db` are protected only by being inside the trusted core.
+- **No process isolation.** Agent code runs in the same Python process as the core. The
+  boundaries are object handles and import tests, which constrain model output, not
+  malicious code.
+- **Approver identity is not authenticated.** `--approver` is a command-line argument; the
+  only identity check is that it differs from the case opener.
+- **Measurements are from one machine**, in stub mode, on small synthetic data.

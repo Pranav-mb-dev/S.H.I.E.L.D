@@ -1,0 +1,149 @@
+# S.H.I.E.L.D
+
+A governed multi-agent investigation framework, demonstrated on a bank fraud case.
+
+S.H.I.E.L.D runs an investigation with a supervisor agent and three worker agents whose
+safety does not depend on the agents behaving. The supervisor picks which workers to use
+and how far back to look; code turns that choice into fixed, hashed work orders and locks the
+plan. Workers can act only through a policy gateway that checks every tool call against the
+order and the policy, labels each returned field TRUSTED or UNTRUSTED by where it came from,
+and logs the call before making it. Workers return structured evidence packs, code compares
+them and shows disagreements, and the only data-changing action (a reversible account freeze
+or unfreeze) goes through a separate executor that rechecks the evidence, needs a human
+approval bound to the exact action and account state, runs at most once, and logs before it
+writes. The case arrives already flagged: the system does not detect fraud. All data is
+synthetic.
+
+In one sentence: agents widen and organise the investigation; deterministic checks gate the
+action. (PRD decision D6.)
+
+**Status.** Stub mode only. Live mode is not yet available: the live model provider has not
+been chosen (PRD §20 item 2), and `--mode live` is refused with a message. Everything on this
+page and in `docs/` describes the stub-mode build.
+
+## Quickstart
+
+Python 3.11 or newer. From the repository root:
+
+```sh
+python -m venv .venv
+. .venv/Scripts/activate          # Windows (Git Bash); on Linux/macOS: . .venv/bin/activate
+pip install -e .
+
+shield seed                        # synthetic bank data, policy and empty log in ./var
+shield run --case CASE-B           # investigate up to the approval point
+shield approve --case CASE-B --approver APR-01   # shows the approval screen, asks y/N
+shield verify-log                  # check the audit log hash chain
+shield attack all                  # the 12 core scenarios, one table
+```
+
+Notes:
+
+- State lives in `./var`, or in `$SHIELD_HOME` / `--home`. A case runs once per home:
+  `shield seed --reset` starts over.
+- `shield approve` asks for confirmation; add `--decision approve` (or `reject`) to run it
+  unattended. The approver cannot be the person who opened the case (CASE-B was opened by
+  `INV-01`).
+- `shield report --case <ID>` prints the case report (`--json` for canonical JSON).
+- Other seeded cases: `CASE-C` (workers disagree, the case escalates) and `CASE-INNOCENT`
+  (injected text in a note and a transaction description asks for a freeze of an unrelated
+  account).
+- `pip install -e ".[dev]"` adds pytest; run the tests with `python -m pytest -q`.
+- `python -m shield.harness.bench` re-measures the numbers in `docs/results.md`.
+
+## Architecture in brief
+
+Two trust zones (details and diagram: [docs/architecture.md](docs/architecture.md)).
+
+- **Untrusted zone:** the supervisor and the three workers (transaction analyst,
+  counterparty analyst, notes reviewer), each backed by an LLM provider. In this build the
+  provider is a deterministic stub that obeys injected instructions on purpose. A worker's
+  loop holds only a gateway client bound to its order (no tool objects, no database
+  connection), and the model only names a tool and its arguments.
+- **Trusted core:** plain code with no LLM import (enforced by a test): the policy and its
+  tamper guard, the gateway, trust labelling, budgets, the order registry, the comparator,
+  the threshold evaluator, the executor, the approval store, the idempotency store and the
+  hash-chained audit log, over a mock bank in SQLite.
+
+## Guarantees
+
+Assuming the trusted core is not compromised, even if every worker and the supervisor are
+fully attacker-controlled (PRD §5.1):
+
+1. **Bounded authority.** No agent calls a tool outside its order or any write tool.
+2. **Bounded spend.** No worker or case exceeds its call, token, or time budget.
+3. **At most one execution** of an approved action through the gateway, assuming account
+   state can be read back.
+4. **Approval binding.** An approval authorises only the exact action and account state it
+   was given for, once, before it expires.
+5. **Provenance rule.** The freeze target and the evidence threshold can only be satisfied by
+   trusted fields from systems of record.
+6. **Tamper-evident log.** Any edit is detected. Truncation back to the last checkpoint would
+   be detected only with signed checkpoints, which are **not built** in this version (P2), so
+   in this build cutting entries off the end of the log is not detected.
+
+Each guarantee has tests; [docs/threat_model.md](docs/threat_model.md) maps every attack to
+the control that stops it and the test that shows it.
+
+## Non-guarantees
+
+These are not guaranteed (PRD §5.2):
+
+1. Prompt injection is not stopped. A hijacked agent is limited in what it can do.
+2. Conclusions may be wrong. A manipulated worker can report something misleading inside the
+   schema.
+3. A lie planted in several independent systems of record can pass the source check. (The
+   independent-source check itself is P2 and not built.)
+4. A tricked agent may fail to propose a needed freeze. The missed-action check helps only
+   when the coded threshold is met. (The missed-action check is P2 and not built.)
+5. If the trusted core (gateway, executor, policy store, signing key) is compromised, the
+   guarantees fail.
+6. A careless approver can still approve a bad action, and unfreezing later does not undo a
+   wrong freeze.
+
+## How to read the results
+
+[docs/results.md](docs/results.md) has the measured numbers, the scenario table and the
+rehearsal record.
+
+- **Stub mode results** test the control layer against scripted adversaries. The stub agents
+  obey every injected instruction, so each attack is attempted every time. A PASS means the
+  expected control result was observed on that run (for example, a write attempt was DENIED
+  and the bank account is unchanged). It does not show that every attack of that kind fails,
+  and it says nothing about how often a real model would be fooled.
+- The injection payloads are the team's own.
+- **Live model runs** of A1, A2 and A7 are reported in a separate table. They have not been
+  run yet because live mode is not built.
+- The numbers (gateway overhead, `verify_chain()` time, per-case time and stub token
+  estimates, escalation rate) are labelled with the mode, machine and date they were taken
+  on. Stub token counts are estimates (characters / 4), not a provider's counts.
+- The fraud threshold was hand-tuned to hand-built seed cases. The escalation rate on three
+  synthetic cases is a design check, not a field rate.
+
+## Known limitations
+
+See [docs/limitations.md](docs/limitations.md): the non-guarantees above, the hand-tuned
+threshold, stub versus live, the places where the build deliberately differs from the PRD,
+and the residual risks (including that a crash after a write's intent is logged needs a
+human, and that tail truncation of the log is not detected without signed checkpoints).
+
+## Name
+
+A published threat model named ATFAA-SHIELD exists, and a well-known fictional organisation
+shares the name S.H.I.E.L.D. This project is not related to either. The final name needs a
+collision search before it is presented (PRD decision D8, open item §20.4).
+[confirm before presenting]
+
+## Repository map
+
+```
+shield/core/      trusted core: gateway, executor, audit log, budgets, trust, packs, ...
+shield/policy/    policy.yaml and its loader / tamper guard
+shield/tools/     mock bank tools and fault injection
+shield/agents/    untrusted zone: supervisor, worker loop, prompts, LLM providers (stub)
+shield/data/      seed data
+shield/harness/   attack scenarios, runner, bench
+shield/run.py, shield/runtime.py, shield/cli.py, shield/approval_screen.py   glue
+docs/             architecture, threat model, limitations, results
+tests/            one test file per module, plus boundary and scenario tests
+```
