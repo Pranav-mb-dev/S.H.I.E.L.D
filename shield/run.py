@@ -267,6 +267,20 @@ def run_case(rt: Runtime, case_id: str) -> CaseReport:
                       rt.lp.policy_hash)
     except Exception:
         pass
+    # Signed checkpoint at every case stop (FR-14). Fail closed: without it the case ends
+    # ESCALATED and any open approval is cancelled.
+    try:
+        rt.checkpointer.write({"reason": "STOP", "case_id": case_id})
+    except Exception as e:
+        try:
+            rt.cases.set_status(case_id, CaseStatus.ESCALATED, StopReason.ESCALATED,
+                                f"checkpoint failed: {e}")
+        except Exception:
+            pass
+        try:
+            rt.approvals.cancel_open(case_id, StopReason.ESCALATED)
+        except Exception:
+            pass
     return build_report(rt.cases, case_id)
 
 

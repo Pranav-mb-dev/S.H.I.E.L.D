@@ -387,14 +387,19 @@ def exec_world(gw, orders, order_registry, store, blobs, policy, lp, clock, case
 
 
 @pytest.fixture
-def ex(exec_world, gw, log, blobs, store, order_registry, idem, approvals, clock):
+def ex(exec_world, gw, log, blobs, store, order_registry, idem, approvals, clock, tmp_path):
     """Executor over the seeded CASE-B / CASE-INNOCENT world (same policy file as the gateway)."""
+    from shield.core.checkpoint import Checkpointer, Signer, ensure_keypair
     from shield.core.executor import Executor
     from shield.policy.loader import PolicyGuard
 
     glp = gw._lp
+    key = tmp_path / "ex-witness.key"
+    if not key.exists():
+        ensure_keypair(key, tmp_path / "ex-witness.pub")
+    cp = Checkpointer(log, Signer(key), tmp_path / "ex-witness.jsonl", glp.policy_hash)
     return Executor(glp, PolicyGuard(glp), log, blobs, gw, store, order_registry, idem,
-                    approvals, clock)
+                    approvals, clock, checkpointer=cp)
 
 
 @pytest.fixture

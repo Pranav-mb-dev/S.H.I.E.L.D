@@ -7,6 +7,13 @@ from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
 
+from shield.core.checkpoint import (
+    PRIVATE_KEY_FILE,
+    PUBLIC_KEY_FILE,
+    WITNESS_FILE,
+    ensure_keypair,
+    private_key_path,
+)
 from shield.core.db import open_core_db
 
 SEED_NOW = datetime(2026, 11, 30, tzinfo=timezone.utc)
@@ -73,8 +80,12 @@ def seed(home: Path, reset: bool = False) -> None:
     home.mkdir(parents=True, exist_ok=True)
     if reset:
         for n in ("bank.db", "bank.db-wal", "bank.db-shm", "core.db", "core.db-wal",
-                  "core.db-shm", "policy.yaml"):
+                  "core.db-shm", "policy.yaml", WITNESS_FILE, PUBLIC_KEY_FILE):
             (home / n).unlink(missing_ok=True)
+        # The signing key in the home is replaced; an external SHIELD_WITNESS_KEY is kept.
+        own = home / PRIVATE_KEY_FILE
+        if private_key_path(home).resolve() == own.resolve():
+            own.unlink(missing_ok=True)
     conn = sqlite3.connect(home / "bank.db")
     try:
         conn.executescript(_SCHEMA)
@@ -92,3 +103,6 @@ def seed(home: Path, reset: bool = False) -> None:
     if not pol.exists():
         shutil.copyfile(str(files("shield.policy").joinpath("policy.yaml")), pol)
     open_core_db(home / "core.db").close()
+    # Witness signing key pair (FR-14): generated if absent, else kept; the public key is
+    # (re)written from it. Key material is never printed.
+    ensure_keypair(private_key_path(home), home / PUBLIC_KEY_FILE)

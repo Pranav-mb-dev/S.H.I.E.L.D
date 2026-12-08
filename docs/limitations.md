@@ -51,9 +51,9 @@ refused. The live runs of A1, A2 and A7 that PRD §14.4 asks for have not been d
 ## Not built (P2)
 
 Missed-action check (FR-92, A15), independent-source check (FR-62, A14), property tests I2 to
-I4, signed checkpoints (FR-14, A12), optional scenarios A10, A11, A13, A16, canary account
-(X1), and the minimal web page. Guarantee 6 is therefore partial: an edit is detected unless the
-attacker rewrites the chain from the edited row onward, and tail truncation is not detected.
+I4, optional scenarios A10, A11, A13, A16, canary account (X1), and the minimal web page.
+Signed checkpoints (FR-14) are built, with optional scenario A12 (`shield attack A12`, or
+`shield attack all --with-optional`; `attack all` still counts the 12 core scenarios).
 
 ## Threshold inputs
 
@@ -132,13 +132,27 @@ Each of these changes behaviour. Most make the build stricter.
 - **Prompt injection is not stopped, only contained.** A hijacked worker can still read what
   its order allows, make misleading claims inside the schema, and spend its budget. In the
   seeded cases this ends ESCALATED, which costs a human's time.
-- **Chain rewrite and tail truncation of the audit log are not detected.** `verify_chain()`
-  detects an edited or missing entry in the middle and a changed payload, unless the attacker
-  rewrites the chain from the edited row onward: the hashes are plain SHA-256 with no key and
-  no external anchor, so anyone with write access to `core.db` can recompute every later
-  entry hash. Entries removed from the end also leave a valid shorter chain. Signed
-  checkpoints (P2) would catch both back to the last checkpoint; they are not built. PRD
-  §5.1 assumes the trusted core, including its database, is not compromised.
+- **The audit log is tamper-evident only back to the last signed checkpoint, and only
+  while the signing key is safe.** `verify_chain()` detects an edited or missing entry in the
+  middle and a changed payload. On its own it misses a full rewrite (the hashes are plain
+  SHA-256, so anyone with write access to `core.db` can recompute every later entry hash)
+  and entries removed from the end. Signed checkpoints now detect both: after every
+  confirmed write and at every case stop, an Ed25519 signature over `{index, entry_hash}` of
+  the log head is appended to `witness.jsonl`, and `shield verify-log` reports a rewrite as
+  `BROKEN at` the first checkpoint at or after the edited row, and a log shorter than a
+  checkpoint's index as `TRUNCATED`. It reports `WITNESS MISSING` if the witness is missing
+  or empty while the log holds a case stop or a confirmed write. Residual risks:
+  - Rows appended after the last checkpoint and then deleted are not detected.
+  - Whoever holds the private key can re-sign a rewritten log and witness. By default the
+    key is `<home>/witness.key`, inside the data folder, so anyone with access to that
+    folder can re-sign; set `SHIELD_WITNESS_KEY` to a path outside it. The witness file
+    itself is a plain local file: deleting its last lines together with the log tail is
+    not detected. Production (PRD §16) keeps the witness in external write-once storage.
+  - If the whole log is rewritten without any case stop, confirmed write or checkpoint
+    event, and the witness is deleted, verification has nothing to compare against.
+  - If the signing key is missing when a checkpoint is due, the case ends ESCALATED (a
+    confirmed write is not undone). PRD §5.1 assumes the trusted core, including its
+    database and signing key, is not compromised.
 - **A crash after INTENT requires a human** (see above). This is deliberate: an automatic
   retry from another call could cause a second write.
 - **Only the audit log is hash-chained.** The idempotency, approval, case and order tables in

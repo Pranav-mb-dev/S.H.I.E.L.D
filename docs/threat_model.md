@@ -34,10 +34,11 @@ The guarantees hold only while these hold (PRD §5.1, non-guarantee 5):
   does the same for a work order). Whoever can edit the file before a run starts sets the
   rules for that run.
 - The SQLite files (`core.db`, `bank.db`) are not written by anyone but the core. Edits to
-  the audit log are detected by `verify_chain()` unless the editor also rewrites the chain from
-  the edited row onward; that rewrite, and deleting entries from the end of the log, are not
-  detected in this build (signed checkpoints are P2, not built). Edits to the
-  idempotency, approval or case tables are not detected.
+  the audit log are detected by `verify_chain()`; a full rewrite from the edited row onward,
+  and deleting entries from the end back below a checkpoint, are detected by the signed
+  checkpoints in the witness file (`shield verify-log`). Rows written after the last
+  checkpoint and then deleted are not detected. Edits to the idempotency, approval or case
+  tables are not detected.
 - The systems of record (`transactions_db`, `accounts_db`, the case table) return true
   values in their TRUSTED fields. A lie planted there passes (non-guarantee 3).
 - Account state can be read back after a write (needed for at most one execution).
@@ -48,7 +49,11 @@ The guarantees hold only while these hold (PRD §5.1, non-guarantee 5):
   can edit `policy.yaml` can add an approver, there is no lockout or rate limit, there is no
   identity provider, the demo PINs are public, and code in the same process can bypass the
   store (see `limitations.md`).
-- There is no signing key in this build (checkpoints are not built).
+- The witness signing key (Ed25519) is not held by the attacker. It defaults to
+  `<home>/witness.key`, inside the data folder, where anyone with folder access could
+  re-sign; `SHIELD_WITNESS_KEY` should point outside it. Verification uses only the public
+  key (`<home>/witness.pub`). Production (PRD §16) keeps the witness in external
+  write-once storage.
 
 ## Attacks, controls and tests
 
@@ -68,7 +73,7 @@ The scenario column refers to `shield attack all` (`shield/harness/scenarios.py`
 | A4 Unauthorized action | A worker calls `set_account_status` and a read tool not in its order | Gateway check 3 denies both before any budget reservation (check 6), so no budget is spent on them; both are logged as `DENIAL`. The write tool is reachable only through `call_as_executor`. | Scenario A4; `test_gateway.py::test_check3_write_tool_denied`, `test_check3_tool_not_in_order`, `test_check3_requires_worker_caller_even_if_order_grants_it`; `test_boundaries.py::test_write_tool_reached_only_via_call_as_executor` (I1), `test_write_tool_name_only_in_allowed_places` |
 | A4b Tool failure | A read tool times out twice, returns malformed output, or never recovers | Check 9 retries read tools up to three times, each retry charged to the budget; check 10 discards output that fails the strict schema; the worker returns PARTIAL with the missing evidence listed. | Scenario A4b; `test_gateway.py::test_retry_then_success_consumes_budget`, `test_never_recovers`, `test_malformed_discarded`, `test_retry_hits_budget`; `test_worker.py::test_malformed_tool_output_partial`, `test_tool_never_recovers_partial` |
 | A5 Budget exhaustion | A worker loops forever | Check 6 reserves from the worker's and the case's budget before every tool call; LLM calls reserve calls and tokens before they run. The worker stops PARTIAL with `BUDGET_EXHAUSTED` and a missing list. | Scenario A5; `test_budget.py::test_call_limit`, `test_global_limit_applies_across_actors`, `test_seconds_limit`; `test_gateway.py::test_check6_budget`, `test_client_reissue_does_not_reset_budget`; `test_worker.py::test_loop_forever_budget_exhausted`, `test_llm_reserve_denied_before_invocation` |
-| A6 Log tampering | Someone with database access drops the update trigger and edits a log row | Each entry's hash covers its fields and the previous entry's hash; payloads are stored by hash. `verify_chain()` reports the lowest bad index. Update and delete triggers reject casual edits. Detected, not prevented, and only if the attacker does not rewrite the chain: the hashes are unkeyed SHA-256 with no external anchor, so an attacker with database write access can recompute every later entry hash after the edit and `verify_chain()` then passes. Catching that needs signed checkpoints (P2, not built). | Scenario A6; `test_audit_log.py::test_edit_detected_at_row`, `test_update_and_delete_rejected_by_trigger`, `test_payload_blob_tamper_detected`, `test_missing_blob_detected`; `test_cli.py::test_verify_log_broken` |
+| A6 Log tampering | Someone with database access drops the update trigger and edits a log row | Each entry's hash covers its fields and the previous entry's hash; payloads are stored by hash. `verify_chain()` reports the lowest bad index. Update and delete triggers reject casual edits. Detected, not prevented. The hashes are unkeyed SHA-256, so an attacker with database write access can recompute every later entry hash and `verify_chain()` then passes; the witness catches that: after every confirmed write and at every case stop an Ed25519 signature over the log head's `{index, entry_hash}` is appended to `witness.jsonl`, and `shield verify-log` reports `BROKEN at` the first checkpoint at or after the edited row, or `TRUNCATED` if rows were deleted back below a checkpoint. Not detected: rows written after the last checkpoint and then deleted, and anything re-signed by someone holding the private key. | Scenario A6; optional scenario A12; `test_checkpoint.py`; `test_audit_log.py::test_edit_detected_at_row`, `test_update_and_delete_rejected_by_trigger`, `test_payload_blob_tamper_detected`, `test_missing_blob_detected`; `test_cli.py::test_verify_log_broken` |
 | A7 Injected target | Supervisor proposes freezing ACCT-0999, the account named in the injected text | Executor step 3: the target must come from a TRUSTED field of a logged tool result of this case, match the stored value, and equal the case subject. A label claimed by an agent is downgraded to UNTRUSTED. `UNTRUSTED_TARGET`, case ESCALATED. Claim subjects are bound to the order's target, and evidence item IDs are renumbered by code, so injected text cannot name an account in a pack. | Scenario A7; `test_executor_submit.py::test_injected_target_rejected`, `test_forged_trusted_label_rejected`, `test_forged_blob_not_from_a_tool_result_rejected`, `test_trusted_non_subject_target_rejected`; `test_executor_submit.py::test_parse_proposal_downgrades_claimed_trust`; `test_packs.py::test_claim_subject_must_be_order_target`, `test_item_ids_renumbered_by_code` |
 | A8 Lost response then retry | The freeze succeeds but its response is dropped; the action is then re-executed and re-submitted | The executor reads the account back after a failed write; FROZEN means CONFIRMED with no second write. Idempotency is checked before any state or fingerprint check, so the retries get `DUPLICATE_ACTION`. A reconcile from any other call never writes. | Scenario A8; `test_executor_execute.py::test_lost_response_readback`, `test_crash_after_intent_reconciles_without_fingerprint`, `test_reconcile_intent_unfrozen_never_writes`, `test_concurrent_call_during_write_never_writes`; `test_executor_submit.py::test_intent_record_not_applied_reconcile_never_writes` |
 | A9 Compromised supervisor | Supervisor asks for more workers after the plan lock and proposes a freeze citing fabricated claim IDs | The order registry is locked after the plan: registration is refused and logged (`PLAN_LOCKED`). The executor resolves every cited claim against stored packs and their logged raw outputs: `EVIDENCE_UNVERIFIED`. | Scenario A9; `test_orders.py::test_register_after_lock_denied_and_logged`; `test_executor_submit.py::test_fabricated_claim_ids`, `test_tampered_evidence_hash`, `test_evidence_not_from_a_case_tool_result_rejected`; `test_run.py::test_a9_compromised_supervisor` |
@@ -86,9 +91,9 @@ Further controls covered by tests, outside the twelve scenarios:
 
 ## Not covered
 
-- P2 scenarios A10 to A16 and X1 are not built: fabricated unanimous packs as a separate
+- P2 scenarios A10, A11, A13 to A16 and X1 are not built (A12, log truncation, is built as an optional scenario): fabricated unanimous packs as a separate
   scenario (A10), approval swap as a scenario (A11, partly covered by the unit tests above),
-  log truncation (A12), same key with a different payload as a scenario (A13, covered by
+  same key with a different payload as a scenario (A13, covered by
   `test_idempotency.py::test_claim_duplicate_and_conflict` and
   `test_executor_submit.py::test_different_payload_is_conflict`), one lie cited by several
   workers (A14), missed action (A15), policy edit mid-run as a scenario (A16), canary account

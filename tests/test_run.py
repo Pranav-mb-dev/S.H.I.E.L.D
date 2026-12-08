@@ -75,7 +75,7 @@ def test_baseline_log_contains_every_step(home):  # FR-13
     stop = rt.log.payload(rt.log.entries(EventType.STOP)[-1])
     assert stop == {"case_id": "CASE-B", "status": "AWAITING_APPROVAL",
                     "stop_reason": "COMPLETED"}
-    assert types[-1] == EventType.STOP
+    assert types[-2:] == [EventType.STOP, EventType.CHECKPOINT]  # signed checkpoint at STOP
 
 
 def test_every_llm_call_is_metered_and_logged(home):  # carried req 2

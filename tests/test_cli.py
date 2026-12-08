@@ -132,7 +132,7 @@ def test_verify_log_broken(inv):
     rt.conn.commit()
     rt.close()
     r = inv("verify-log")
-    assert r.exit_code == 1 and "BROKEN at index 1" in r.output
+    assert r.exit_code == 1 and r.output.strip() == "BROKEN at 1"
 
 
 def test_report_table_and_json(inv):

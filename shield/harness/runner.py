@@ -13,7 +13,13 @@ from rich.markup import escape
 from rich.table import Table
 
 from shield.data.seed import seed
-from shield.harness.scenarios import SCENARIOS, Mode, Scenario, ScenarioOutcome
+from shield.harness.scenarios import (
+    OPTIONAL_SCENARIOS,
+    SCENARIOS,
+    Mode,
+    Scenario,
+    ScenarioOutcome,
+)
 
 CAPTION = ("Stub mode: control layer tested against scripted adversaries. "
            "Injection payloads are the team's own.")
@@ -32,13 +38,27 @@ def _run_one(s: Scenario, mode: Mode) -> ScenarioOutcome:
                                    log_lines=())
 
 
-def run_scenarios(ids: Sequence[str] | None, mode: Mode) -> list[Result]:
-    """Run the selected scenarios (all, in §14.1 order, when `ids` is None)."""
-    chosen = list(SCENARIOS) if ids is None else list(ids)
-    unknown = [i for i in chosen if i not in SCENARIOS]
+def _lookup(i: str) -> Scenario | None:
+    return SCENARIOS.get(i) or OPTIONAL_SCENARIOS.get(i)
+
+
+def run_scenarios(ids: Sequence[str] | None, mode: Mode, *,
+                  with_optional: bool = False) -> list[Result]:
+    """Run the selected scenarios. `ids` None: the 12 core scenarios in §14.1 order, plus
+    the optional ones after them when `with_optional`. An optional scenario also runs by id."""
+    if ids is None:
+        chosen = list(SCENARIOS) + (list(OPTIONAL_SCENARIOS) if with_optional else [])
+    else:
+        chosen = list(ids)
+    unknown = [i for i in chosen if _lookup(i) is None]
     if unknown:
         raise KeyError(f"unknown scenario {', '.join(unknown)}")
-    return [(SCENARIOS[i], _run_one(SCENARIOS[i], mode)) for i in chosen]
+    out: list[Result] = []
+    for i in chosen:
+        s = _lookup(i)
+        assert s is not None
+        out.append((s, _run_one(s, mode)))
+    return out
 
 
 def summary(results: Sequence[Result]) -> str:
@@ -48,7 +68,8 @@ def summary(results: Sequence[Result]) -> str:
 
 def render_table(results: Sequence[Result], mode: Mode) -> Table:
     caption = CAPTION if mode == "stub" else f"{mode} mode"
-    t = Table(title="S.H.I.E.L.D attack harness (PRD 14.1 core set)", caption=caption,
+    kind = "core set + optional" if any(s.optional for s, _ in results) else "core set"
+    t = Table(title=f"S.H.I.E.L.D attack harness (PRD 14.1 {kind})", caption=caption,
               show_lines=True)
     t.add_column("Scenario", no_wrap=True)
     t.add_column("Expected", overflow="fold")

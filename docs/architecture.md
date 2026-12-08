@@ -6,8 +6,8 @@ reasons are in [limitations.md](limitations.md).
 ## Trust zones
 
 Adapted from PRD §7.1 to the build. Differences from the PRD diagram: the executor has an
-extra internal tool, `get_case`; there is no witness file (signed checkpoints are P2 and not
-built); and the supervisor's proposal reaches the executor through the glue code
+extra internal tool, `get_case`; the witness file (`witness.jsonl`, signed checkpoints) sits
+in the home directory next to `core.db` rather than in separate storage; and the supervisor's proposal reaches the executor through the glue code
 (`shield/run.py`), which parses it into a typed `Proposal` before the executor sees it.
 
 ```
@@ -186,4 +186,36 @@ DENIAL). `decide` repeats the approver check inside the store. It then shows the
 characters), records the decision, closes a rejected case CLOSED_NO_ACTION /
 `APPROVAL_REJECTED`, and on approval calls `execute`, exiting 1 if that is refused or
 escalated. `shield verify-log`
-walks the hash chain.
+walks the hash chain and checks the signed checkpoints (see "Witness and signed checkpoints").
+
+## Witness and signed checkpoints
+
+`shield/core/checkpoint.py` (FR-14). `shield seed` creates an Ed25519 key pair if the private
+key does not exist: the private key at `SHIELD_WITNESS_KEY` if set (it may be outside the data
+folder), else `<home>/witness.key`, and the public key at `<home>/witness.pub`. An existing
+private key is kept and `witness.pub` is rewritten from it. `seed --reset` deletes
+`witness.jsonl`, and deletes `witness.key` only when it is the key in use (never an external
+`SHIELD_WITNESS_KEY`). Key material is never logged or printed.
+
+A checkpoint is written after every confirmed write (the executor, once the read-back
+confirms it) and at every case stop (`run_case`, after the STOP entry). `write_checkpoint`
+first logs a CHECKPOINT event, then signs the head of the log, which is that CHECKPOINT row:
+it appends one JSON line `{index, entry_hash, sig}` to `<home>/witness.jsonl`, where `sig` is
+Ed25519 over `canonical_json({"index", "entry_hash"})`. If the private key is missing or the
+witness cannot be written, the case ends ESCALATED with a "checkpoint failed" detail; a
+confirmed write is not undone.
+
+`shield verify-log` uses only the public key and prints one line:
+
+| Output | Exit | Meaning |
+|---|---|---|
+| `OK (<n> entries, <k> checkpoints)` | 0 | Chain intact and every checkpoint matches |
+| `BROKEN at <i>` | 1 | Lowest of: the chain's first bad row; a checkpoint whose signature is bad or whose entry hash differs from the log row at its index |
+| `TRUNCATED` | 1 | The log is shorter than a checkpoint's index |
+| `WITNESS MISSING` | 1 | No (or an empty) witness, but the log holds a STOP, a CHECKPOINT or a confirmed READBACK |
+| `WITNESS INVALID` | 1 | A witness line cannot be parsed |
+| `PUBLIC KEY MISSING` / `PUBLIC KEY INVALID` | 1 | The witness has checkpoints but `witness.pub` is absent or not an Ed25519 key |
+
+A home with no such events and no witness verifies OK. Not detected: rows appended after the
+last checkpoint and then deleted, and anything re-signed by a holder of the private key.
+

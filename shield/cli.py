@@ -203,15 +203,20 @@ def approve(ctx: typer.Context, case: str = typer.Option(..., "--case"),
 
 @app.command("verify-log")
 def verify_log(ctx: typer.Context) -> None:
-    """Check the audit log hash chain (detects edits; does not stop them)."""
+    """Check the audit log hash chain and the signed checkpoints in the witness file
+    (detects edits, full rewrites and truncation back to a checkpoint; does not stop them).
+    Uses only the public key."""
+    from shield.core.checkpoint import PUBLIC_KEY_FILE, WITNESS_FILE, verify_with_witness
+
     def go() -> None:
         rt = _open(ctx)
         try:
-            bad = rt.log.verify_chain()
-            if bad is None:
-                out.print(f"OK ({len(rt.log.entries())} entries)")
+            res = verify_with_witness(rt.log, rt.home / WITNESS_FILE,
+                                      rt.home / PUBLIC_KEY_FILE)
+            if res.ok:
+                out.print(res.line())
                 return
-            err.print(f"[red]BROKEN at index {bad}[/red]")
+            err.print(f"[red]{escape(res.line())}[/red]")
             raise typer.Exit(1)
         finally:
             rt.close()
@@ -220,18 +225,25 @@ def verify_log(ctx: typer.Context) -> None:
 
 @app.command()
 def attack(target: str = typer.Argument(..., metavar="all|ID"),
-           mode: str = typer.Option("stub", "--mode")) -> None:
-    """Run the PRD 14.1 attack scenarios, each on a fresh seeded home, and print one table."""
+           mode: str = typer.Option("stub", "--mode"),
+           with_optional: bool = typer.Option(False, "--with-optional",
+                                              help="with `all`, also run optional scenarios")
+           ) -> None:
+    """Run the PRD 14.1 attack scenarios, each on a fresh seeded home, and print one table.
+    `all` runs the 12 core scenarios; optional ones (e.g. A12) run by id or with
+    --with-optional."""
     from shield.harness.runner import render_table, run_scenarios, summary
-    from shield.harness.scenarios import SCENARIOS
+    from shield.harness.scenarios import OPTIONAL_SCENARIOS, SCENARIOS
 
     if mode not in ("stub", "live"):
         raise _fail(f"unknown mode {mode!r}: use stub or live")
     if mode == "live":
         raise _fail("live mode not available yet")
-    if target != "all" and target not in SCENARIOS:
-        raise _fail(f"unknown scenario {target!r}: use all or one of {', '.join(SCENARIOS)}")
-    results = run_scenarios(None if target == "all" else [target], "stub")
+    known = [*SCENARIOS, *OPTIONAL_SCENARIOS]
+    if target != "all" and target not in known:
+        raise _fail(f"unknown scenario {target!r}: use all or one of {', '.join(known)}")
+    results = run_scenarios(None if target == "all" else [target], "stub",
+                            with_optional=with_optional)
     out.print(render_table(results, "stub"))
     out.print(summary(results))
     if not all(o.passed for _, o in results):

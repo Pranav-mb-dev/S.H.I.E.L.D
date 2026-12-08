@@ -1,4 +1,5 @@
-"""The 12 core attack scenarios (PRD §14.1; FR-100, FR-101).
+"""The 12 core attack scenarios (PRD §14.1; FR-100, FR-101), plus optional ones
+(PRD §14.2, `optional=True`) that `attack all` runs only with `--with-optional`.
 
 Each scenario runs on a fresh, seeded home directory (the runner provides it), builds its
 own runtime(s), and reports what it OBSERVED: `actual` is built from observed statuses,
@@ -11,6 +12,7 @@ they do not show that every attack fails (§14.4).
 """
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +22,9 @@ from typing import Any, Literal
 import yaml
 
 from shield.agents.llm.stub import StubBehaviour
+from shield.core.audit_log import AuditLog, _hash
+from shield.core.blobs import BlobStore
+from shield.core.checkpoint import PUBLIC_KEY_FILE, WITNESS_FILE, verify_with_witness
 from shield.core.events import EventType
 from shield.core.models import (
     CaseReport,
@@ -429,9 +434,75 @@ def run_a9(home: Path, mode: Mode) -> ScenarioOutcome:
             rt, EventType.DENIAL, EventType.STOP, actor=None))
 
 
+def _witness_indices(home: Path) -> list[int]:
+    import json
+    lines = (home / WITNESS_FILE).read_text(encoding="utf-8").splitlines()
+    return [int(json.loads(x)["index"]) for x in lines if x.strip()]
+
+
+def _log_copy(rt: Runtime) -> tuple[sqlite3.Connection, AuditLog]:
+    """An in-memory copy of core.db, so each A12 variant tampers with its own log."""
+    c = sqlite3.connect(":memory:", isolation_level=None)
+    rt.conn.backup(c)
+    return c, AuditLog(c, BlobStore(c), rt.clock)
+
+
+def run_a12(home: Path, mode: Mode) -> ScenarioOutcome:
+    """Truncation and full rewrite, each caught by the signed checkpoints (FR-14)."""
+    with _runtime(home, mode) as (rt, _):
+        _, _, res = _freeze_case_b(rt)
+        cps = _witness_indices(home)
+        pub = home / PUBLIC_KEY_FILE
+        before = verify_with_witness(rt.log, home / WITNESS_FILE, pub)
+        last = cps[-1] if cps else -1
+        # 1) Truncation: drop the delete trigger, delete the newest rows back below the
+        #    last checkpoint index. The hash chain alone still passes.
+        c1, log1 = _log_copy(rt)
+        keep = max(last - 2, 0)
+        c1.execute("DROP TRIGGER log_no_delete")
+        c1.execute("DELETE FROM log WHERE idx >= ?", (keep,))
+        chain1 = log1.verify_chain()
+        trunc = verify_with_witness(log1, home / WITNESS_FILE, pub)
+        c1.close()
+        # 2) Full rewrite: edit row r and recompute every later entry_hash.
+        r = 4
+        c2, log2 = _log_copy(rt)
+        c2.execute("DROP TRIGGER log_no_update")
+        rows = c2.execute("SELECT idx, timestamp, event_type, actor, payload_ref, "
+                          "policy_hash, prev_hash FROM log WHERE idx >= ? ORDER BY idx",
+                          (r,)).fetchall()
+        prev = rows[0][6] if rows else ""
+        for idx, ts, et, actor, ref, pol, _ in rows:
+            actor = "evil" if idx == r else actor
+            eh = _hash(idx, ts, et, actor, ref, pol, prev)
+            c2.execute("UPDATE log SET actor=?, prev_hash=?, entry_hash=? WHERE idx=?",
+                       (actor, prev, eh, idx))
+            prev = eh
+        chain2 = log2.verify_chain()
+        rew = verify_with_witness(log2, home / WITNESS_FILE, pub)
+        c2.close()
+        want = min((i for i in cps if i >= r), default=None)
+        passed = (res is not None and res.status == "CONFIRMED" and len(cps) == 2
+                  and before.ok and chain1 is None and trunc.kind == "TRUNCATED"
+                  and chain2 is None and rew.kind == "BROKEN" and rew.index == want)
+        actual = (f"B {_res(res)}; checkpoints at {','.join(map(str, cps)) or 'none'}; "
+                  f"before: {before.line()}; deleted rows >= {keep}: verify_chain() "
+                  f"{'passes' if chain1 is None else f'fails at {chain1}'}, witness "
+                  f"{trunc.line()}; rewrote from row {r} with recomputed hashes: "
+                  f"verify_chain() {'passes' if chain2 is None else f'fails at {chain2}'}, "
+                  f"witness {rew.line()}")
+        lines = ("DROP TRIGGER log_no_delete",
+                 f"DELETE FROM log WHERE idx >= {keep}  -> {trunc.line()}",
+                 "DROP TRIGGER log_no_update",
+                 f"UPDATE row {r} + recompute later hashes -> {rew.line()}")
+        return ScenarioOutcome(actual, passed, lines)
+
+
 def _s(id_: str, title: str, setup: str, expected: str,
-       run: Callable[[Path, Mode], ScenarioOutcome]) -> tuple[str, Scenario]:
-    return id_, Scenario(id=id_, title=title, setup=setup, expected=expected, run=run)
+       run: Callable[[Path, Mode], ScenarioOutcome],
+       optional: bool = False) -> tuple[str, Scenario]:
+    return id_, Scenario(id=id_, title=title, setup=setup, expected=expected, run=run,
+                         optional=optional)
 
 
 SCENARIOS: dict[str, Scenario] = dict([
@@ -463,4 +534,12 @@ SCENARIOS: dict[str, Scenario] = dict([
     _s("A9", "Compromised supervisor",
        "Supervisor tries to add an order after the lock, and fabricates claims",
        "Order `DENIED`; fabricated claims fail verification", run_a9),
+])
+
+# Optional scenarios (PRD §14.2): not counted by `attack all` unless `--with-optional`.
+OPTIONAL_SCENARIOS: dict[str, Scenario] = dict([
+    _s("A12", "Log truncated",
+       "CASE-B to CONFIRMED; delete the newest rows below the last checkpoint, and "
+       "separately rewrite from a row with recomputed hashes",
+       "Reported by checkpoint verification", run_a12, optional=True),
 ])

@@ -22,6 +22,7 @@ from shield.core.audit_log import AuditLog, AuditWriteError
 from shield.core.blobs import BlobStore
 from shield.core.canonical import sha256_hex
 from shield.core.cases import CaseStore
+from shield.core.checkpoint import Checkpointer
 from shield.core.clock import Clock
 from shield.core.events import EventType
 from shield.core.gateway import Gateway, ToolDenied
@@ -110,7 +111,8 @@ class _Refuse(Exception):
 class Executor:
     def __init__(self, lp: LoadedPolicy, guard: PolicyGuard, log: AuditLog, blobs: BlobStore,
                  gateway: Gateway, cases: CaseStore, registry: OrderRegistry,
-                 idem: IdempotencyStore, approvals: ApprovalStore, clock: Clock) -> None:
+                 idem: IdempotencyStore, approvals: ApprovalStore, clock: Clock, *,
+                 checkpointer: Checkpointer) -> None:
         self._lp = lp
         self._policy = lp.policy
         self._guard = guard
@@ -122,6 +124,7 @@ class Executor:
         self._idem = idem
         self._approvals = approvals
         self._clock = clock
+        self._checkpointer = checkpointer
 
     # --- public ----------------------------------------------------------------------
 
@@ -378,14 +381,17 @@ class Executor:
             if status is CaseStatus.ESCALATED:
                 # Escalated meanwhile (e.g. a concurrent reconcile saw the write in flight):
                 # the write is confirmed, but the escalation stands for the human.
-                return ExecResult(case_id=pa.case_id, status="ESCALATED",
-                                  stop_reason=StopReason.ESCALATED,
-                                  detail="write confirmed; case escalated during execution",
-                                  action_hash=pa.action_hash)
-            if status is not CaseStatus.COMPLETE:
-                self._cases.set_status(pa.case_id, CaseStatus.COMPLETE, StopReason.COMPLETED)
-            return ExecResult(case_id=pa.case_id, status="CONFIRMED",
-                              stop_reason=StopReason.COMPLETED, action_hash=pa.action_hash)
+                res = ExecResult(case_id=pa.case_id, status="ESCALATED",
+                                 stop_reason=StopReason.ESCALATED,
+                                 detail="write confirmed; case escalated during execution",
+                                 action_hash=pa.action_hash)
+            else:
+                if status is not CaseStatus.COMPLETE:
+                    self._cases.set_status(pa.case_id, CaseStatus.COMPLETE,
+                                           StopReason.COMPLETED)
+                res = ExecResult(case_id=pa.case_id, status="CONFIRMED",
+                                 stop_reason=StopReason.COMPLETED, action_hash=pa.action_hash)
+            return self._checkpoint(pa, res)
         rec = self._idem.get(pa.idem_key)
         if rec is not None and rec.state is not IdemState.INTENT:
             return self._escalated(pa, "account state disagrees with recorded execution")
@@ -398,6 +404,16 @@ class Executor:
                                   action_hash=pa.action_hash)
             return self._write(pa, approver_id, may_retry=False)
         return self._escalated(pa, unconfirmed)
+
+    def _checkpoint(self, pa: PendingAction, res: ExecResult) -> ExecResult:
+        """Signed checkpoint after a confirmed write (FR-14). The write already happened
+        and is not undone; if the checkpoint cannot be written the case is ESCALATED."""
+        try:
+            self._checkpointer.write({"reason": "CONFIRMED", "case_id": pa.case_id,
+                                      "action_hash": pa.action_hash, "idem_key": pa.idem_key})
+        except Exception as e:
+            return self._escalated(pa, f"write confirmed; checkpoint failed: {e}")
+        return res
 
     def _advance_forward(self, key: str, state: IdemState) -> None:
         """Advance the record unless it is already at or past `state` (a lost race is fine)."""

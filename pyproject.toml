@@ -6,11 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "shield"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.6", "pyyaml", "typer", "rich"]
+dependencies = ["pydantic>=2.6", "pyyaml", "typer", "rich", "cryptography"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
-p2 = ["hypothesis", "cryptography"]
+p2 = ["hypothesis"]
 
 [project.scripts]
 shield = "shield.cli:app"

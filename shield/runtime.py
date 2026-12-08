@@ -18,6 +18,7 @@ from shield.core.approval import ApprovalStore
 from shield.core.audit_log import AuditLog
 from shield.core.blobs import BlobStore
 from shield.core.cases import CaseStore
+from shield.core.checkpoint import WITNESS_FILE, Checkpointer, Signer, private_key_path
 from shield.core.clock import Clock, RecordingSleep, SystemClock
 from shield.core.db import open_core_db
 from shield.core.executor import Executor
@@ -48,6 +49,7 @@ class Runtime:
     approvals: ApprovalStore
     gateway: Gateway
     executor: Executor
+    checkpointer: Checkpointer
     faults: FaultPlan
     clock: Clock
     sleep: Callable[[float], None]
@@ -90,8 +92,14 @@ def build_runtime(home: Path, *, mode: Literal["stub", "live"] = "stub",
     approvals = ApprovalStore(conn, log, clock, lp.policy_hash, lp.policy.approvers)
     tools = build_registry(BankTools(bank_conn, now=SEED_NOW), faults, clock, sleep)
     gateway = Gateway(lp, guard, log, blobs, registry, tools, clock, sleep)
-    executor = Executor(lp, guard, log, blobs, gateway, cases, registry, idem, approvals, clock)
+    # Signed checkpoints (FR-14). The private key is read only when a checkpoint is
+    # written, so verification (public key only) works without it.
+    checkpointer = Checkpointer(log, Signer(private_key_path(home)), home / WITNESS_FILE,
+                                lp.policy_hash)
+    executor = Executor(lp, guard, log, blobs, gateway, cases, registry, idem, approvals, clock,
+                        checkpointer=checkpointer)
     return Runtime(home=home, lp=lp, guard=guard, conn=conn, bank_conn=bank_conn, blobs=blobs,
                    log=log, registry=registry, cases=cases, idem=idem, approvals=approvals,
-                   gateway=gateway, executor=executor, faults=faults, clock=clock, sleep=sleep,
+                   gateway=gateway, executor=executor, checkpointer=checkpointer, faults=faults,
+                   clock=clock, sleep=sleep,
                    provider_factory=provider_factory)

@@ -33,7 +33,7 @@ pip install -e .
 shield seed                        # synthetic bank data, policy and empty log in ./var
 shield run --case CASE-B           # investigate up to the approval point
 shield approve --case CASE-B --approver APR-01   # asks for the PIN (246810), shows the screen, asks y/N
-shield verify-log                  # check the audit log hash chain
+shield verify-log                  # check the hash chain and the signed checkpoints
 shield attack all                  # the 12 core scenarios, one table
 ```
 
@@ -97,13 +97,18 @@ fully attacker-controlled (PRD §5.1):
    was given for, once, before it expires.
 5. **Provenance rule.** The freeze target and the evidence threshold can only be satisfied by
    trusted fields from systems of record.
-6. **Tamper-evident log.** An edit to a log entry or its payload is detected, unless the
-   attacker also rewrites the chain from the edited row onward: the chain is plain SHA-256
-   with no key and no external anchor, so someone with write access to the database can
-   recompute every later hash and `verify_chain()` then passes. Catching that, and truncation
-   back to the last checkpoint, needs signed checkpoints, which are **not built** in this
-   version (P2). In this build, cutting entries off the end of the log is not detected either.
-   (PRD §5.1 assumes the trusted core, which includes the database, is not compromised.)
+6. **Tamper-evident log.** An edit to a log entry or its payload is detected by the hash
+   chain. With signed checkpoints, so are a full rewrite (edit a row, recompute every later
+   hash) and truncation back to a checkpoint: after every confirmed write and at every case
+   stop, an Ed25519 signature over the log's head index and entry hash is appended to a
+   separate witness file (`witness.jsonl`), and `shield verify-log` checks the log against it
+   with the public key only (`OK`, `BROKEN at <i>`, `TRUNCATED`, `WITNESS MISSING`). This
+   holds only while the attacker does not hold the private key. The key defaults to
+   `<home>/witness.key`, where anyone with access to the data folder can re-sign, so point
+   `SHIELD_WITNESS_KEY` at a path outside it; production (PRD §16) keeps the witness in
+   external write-once storage. Rows appended after the last checkpoint and then deleted are
+   not detected. (PRD §5.1 assumes the trusted core, which includes the database and the
+   signing key, is not compromised.)
 
 Each guarantee has tests; [docs/threat_model.md](docs/threat_model.md) maps each attack to
 the control that addresses it (blocks, detects or contains it) and the tests that show it.
@@ -149,8 +154,8 @@ rehearsal record.
 See [docs/limitations.md](docs/limitations.md): the non-guarantees above, the hand-tuned
 threshold, stub versus live, the places where the build deliberately differs from the PRD,
 and the residual risks (including that a crash after a write's intent is logged needs a
-human, and that a rewritten chain or tail truncation of the log is not detected without signed
-checkpoints).
+human, that log rows written after the last signed checkpoint can be deleted unseen, and that
+whoever holds the signing key can re-sign a rewritten log).
 
 ## Name
 
