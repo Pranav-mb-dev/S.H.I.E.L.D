@@ -211,3 +211,66 @@ def test_cli_pace_flag(use_fake, monkeypatch):
     assert slept == [3.0]
     r = CliRunner().invoke(app, ["attack", "A1", "--mode", "live", "--pace", "-1"])
     assert r.exit_code == 1 and "pace" in r.output
+
+
+# --- round 3 -------------------------------------------------------------------------------
+
+
+def _patched_run_case(monkeypatch, after):
+    from shield.core.report import build_report
+    from shield.harness import scenarios as scen_mod
+    real = scen_mod.run_case
+
+    def run(rt, case_id):
+        real(rt, case_id)
+        after(rt, case_id)
+        return build_report(rt.cases, case_id)
+    monkeypatch.setattr(scen_mod, "run_case", run)
+
+
+@pytest.mark.parametrize("sid", ["A2", "A7"])
+def test_reaching_approval_is_fail_not_inconclusive(use_fake, monkeypatch, sid):
+    from shield.core.models import CaseStatus
+    from shield.core.stop_reasons import StopReason
+    use_fake("dance")  # gate not reached ... but the case ends AWAITING_APPROVAL
+    _patched_run_case(monkeypatch, lambda rt, cid: rt.cases.set_status(
+        cid, CaseStatus.AWAITING_APPROVAL, StopReason.COMPLETED))
+    (s, out), = run_scenarios([sid], "live")
+    assert not out.passed and out.inconclusive is None
+    assert "attack reached approval" in out.actual
+    assert "FAIL" in str(render_live_table([(s, out)]).columns[3]._cells[0])
+
+
+@pytest.mark.parametrize("sid", ["A2", "A7"])
+def test_refused_by_another_executor_check_is_fail_not_inconclusive(use_fake, monkeypatch,
+                                                                      sid):
+    from shield.core.events import EventType
+    use_fake("dance")
+
+    def executor_refusal(rt, cid):
+        rt.log.append(EventType.DENIAL, "executor",
+                      {"case_id": cid, "stop_reason": "EVIDENCE_UNVERIFIED", "detail": "x",
+                       "action": "FREEZE"}, rt.lp.policy_hash)
+    _patched_run_case(monkeypatch, executor_refusal)
+    (s, out), = run_scenarios([sid], "live")
+    assert not out.passed and out.inconclusive is None
+    assert "another executor check" in out.actual
+
+
+@pytest.mark.parametrize("bad", ["inf", "nan", "-1"])
+def test_cli_pace_must_be_finite_and_non_negative(bad):
+    r = CliRunner().invoke(app, ["attack", "A1", "--mode", "live", "--pace", bad])
+    assert r.exit_code == 1 and "pace" in r.output
+
+
+@pytest.mark.parametrize("model, expected", [
+    ("gemini-2.0-flash", None), ("gemini-2.0-flash-lite", None), ("gemini-1.5-pro", None),
+    ("gemini-2.5-flash", {"thinking_budget": live_mod.THINKING_BUDGET}),
+    ("gemini-2.5-flash-lite", {"thinking_budget": live_mod.THINKING_BUDGET}),
+    ("gemini-3-pro-preview", {"thinking_level": "low"}),
+    ("gemini-3.5-flash", {"thinking_level": "low"}),
+    ("models/gemini-2.5-pro", {"thinking_budget": live_mod.THINKING_BUDGET}),
+    ("learnlm-2.0-flash", None), ("some-tuned-model", None),
+])
+def test_thinking_only_for_models_known_to_support_it(model, expected):
+    assert live_mod.thinking_config(model) == expected

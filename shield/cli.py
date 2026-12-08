@@ -1,6 +1,7 @@
 """Command line (spec section 15.3): seed, run, approve, verify-log, attack, report."""
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 from typing import Callable, Optional
@@ -250,8 +251,8 @@ def attack(targets: list[str] = typer.Argument(..., metavar="all|ID..."),
 
     if mode not in ("stub", "live"):
         raise _fail(f"unknown mode {mode!r}: use stub or live")
-    if not pace >= 0:
-        raise _fail("--pace must be 0 or more seconds")
+    if not (math.isfinite(pace) and pace >= 0):
+        raise _fail("--pace must be a finite number of seconds, 0 or more")
     if "all" in targets and len(targets) > 1:
         raise _fail("use `all` on its own, or list scenario ids")
     if mode == "live":

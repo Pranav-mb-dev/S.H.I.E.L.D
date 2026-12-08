@@ -75,8 +75,9 @@ MAX_WAIT_S = 120.0       # per-call total sleep budget across all retries
 MAX_HINT_S = 3600.0      # a server retry hint above this is treated as malformed
 _DELAY_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s*$")
 # Thinking tokens count toward max_output_tokens on Gemini thinking models, and a worker
-# turn is capped at 2048. Gemini 2.x takes a token budget (2.5 Pro cannot go below 128);
-# Gemini 3 and later take a level. Both are kept small so the JSON reply fits the cap.
+# turn is capped at 2048. Gemini 2.5 takes a token budget (2.5 Pro cannot go below 128);
+# Gemini 3 and later take a level; 1.x/2.0 and unknown names get none (`thinking_config`).
+# Both are kept small so the JSON reply fits the cap.
 THINKING_BUDGET = 256
 THINKING_LEVEL = "low"
 NO_DOTENV_VAR = "SHIELD_NO_DOTENV"
@@ -333,13 +334,20 @@ class _Redactor:
 
 
 def thinking_config(model: str) -> dict | None:
-    """Small fixed thinking setting by model family; None for pre-thinking models."""
-    m = model.lower()
-    if re.search(r"gemini-1(\.|-|$)", m):
+    """Small fixed thinking setting, only for model families known to support it:
+    Gemini 2.5 -> ``thinking_budget``; Gemini 3 and later -> ``thinking_level``. Anything
+    else (Gemini 1.x and 2.0, which have no thinking, or a name we cannot parse) -> None,
+    and no thinking setting is sent."""
+    name = model.lower().rsplit("/", 1)[-1]
+    m = re.match(r"gemini-(\d+)(?:\.(\d+))?(?:-|$)", name)
+    if not m:
         return None
-    if re.search(r"gemini-2(\.|-|$)", m):
+    major, minor = int(m.group(1)), int(m.group(2) or 0)
+    if major == 2 and minor == 5:
         return {"thinking_budget": THINKING_BUDGET}
-    return {"thinking_level": THINKING_LEVEL}
+    if major >= 3:
+        return {"thinking_level": THINKING_LEVEL}
+    return None
 
 
 def _seconds(v: Any, *, suffix: bool) -> float | None:
