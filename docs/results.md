@@ -114,6 +114,9 @@ commit `49d458b` (the last commit before these docs; this task changes no code u
 directory, a new venv, `pip install -e .`, then `shield seed --reset`, `shield attack all`,
 `shield run --case CASE-B`, `shield approve --case CASE-B --approver APR-01 --decision
 approve` and `shield verify-log`, with no input. The clones were deleted afterwards.
+These rehearsals predate the approver PIN step (fix 2): `shield approve` now needs the PIN,
+so the same unattended run pipes it on stdin (`echo 246810 | shield approve ...`). They
+have not been re-run since.
 
 | Step | Run 1 | Run 2 |
 |---|---|---|

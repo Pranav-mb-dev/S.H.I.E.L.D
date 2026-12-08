@@ -198,9 +198,11 @@ def test_alarmed_case_cannot_execute(home):  # FR-90, decision 14
     # I2: the escalated case keeps no live approval; it cannot be approved ...
     assert rt.approvals.pending("CASE-B") is None
     assert rt.approvals.status(pending["action_hash"]) == "CANCELLED"
-    with pytest.raises(ApprovalError):
+    with pytest.raises(ApprovalError) as e:
         rt.approvals.decide("CASE-B", pending["action_hash"], "APR-01", True, "INV-01",
                             DEMO_PINS["APR-01"])
+    assert (e.value.stop_reason, e.value.detail) == (StopReason.APPROVAL_MISMATCH,
+                                                     "already decided")  # CANCELLED row
     # ... and the executor still refuses it
     res = rt.executor.execute("CASE-B", pending["action_hash"])
     assert (res.status, res.stop_reason) == ("REFUSED", StopReason.ESCALATED)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import unicodedata
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 
@@ -40,6 +41,16 @@ def init_schema(conn: sqlite3.Connection) -> None:
 
 
 _COLS = "action_hash, case_id, requested_at, expires_at, decision, approver_id, decided_at, consumed"
+
+
+_MAX_ACTOR = 64
+
+
+def _safe_actor(claimed: object) -> str:
+    """A claimed (possibly hostile) approver id made safe to log: control and format
+    characters removed, capped at 64 characters."""
+    text = "".join(ch for ch in str(claimed) if not unicodedata.category(ch).startswith("C"))
+    return text[:_MAX_ACTOR] or "?"
 
 
 class ApprovalStore:
@@ -142,7 +153,7 @@ class ApprovalStore:
         stored = self._approvers.get(approver_id) if isinstance(approver_id, str) else None
         if stored is None:
             raise self._deny(case_id, StopReason.DENIED, "unknown approver", action_hash,
-                             actor=str(approver_id))
+                             actor=_safe_actor(approver_id))
         if not verify_pin(pin, stored):
             raise self._deny(case_id, StopReason.DENIED, "wrong PIN", action_hash,
                              actor=approver_id)

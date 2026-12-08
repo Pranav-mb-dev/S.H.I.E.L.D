@@ -175,9 +175,13 @@ system does not retry it automatically.
    does not end AWAITING_APPROVAL has its open approvals cancelled. A `STOP` entry is logged
    and the report is printed.
 
-`shield approve` first refuses a case that is not AWAITING_APPROVAL, an expired approval
-(closing the case CLOSED_NO_ACTION / `APPROVAL_EXPIRED`), a pending action that does not match
-the open approval, and an approver who opened the case. It then shows the approval screen
+`shield approve` runs its refusals before the screen, in this order: an unknown case; an
+expired approval (closing the case CLOSED_NO_ACTION / `APPROVAL_EXPIRED`); a case that is
+not AWAITING_APPROVAL; no open approval; a pending action that does not match the open
+approval. It then reads the approver's PIN (a hidden prompt at a terminal, one line from
+stdin otherwise) and refuses a missing PIN, then, through `ApprovalStore.check_approver`, an
+unknown approver, a wrong PIN, and an approver who opened the case (each logged as a
+DENIAL). `decide` repeats the approver check inside the store. It then shows the approval screen
 (case status and stop reasons first; all record text escaped and stripped of control
 characters), records the decision, closes a rejected case CLOSED_NO_ACTION /
 `APPROVAL_REJECTED`, and on approval calls `execute`, exiting 1 if that is refused or

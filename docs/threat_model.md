@@ -42,7 +42,12 @@ The guarantees hold only while these hold (PRD §5.1, non-guarantee 5):
   values in their TRUSTED fields. A lie planted there passes (non-guarantee 3).
 - Account state can be read back after a write (needed for at most one execution).
 - The approver is a real, careful person who is not the case opener (non-guarantee 6).
-  Approver identity is a command-line argument; there is no authentication.
+  The approver is checked with a demo-level PIN: `policy.yaml` maps each approver id to a
+  salted PBKDF2-SHA256 hash, and `ApprovalStore.decide` refuses (and logs a DENIAL for) an
+  unknown id, a wrong PIN, or the case opener. It is not real authentication: anyone who
+  can edit `policy.yaml` can add an approver, there is no lockout or rate limit, there is no
+  identity provider, the demo PINs are public, and code in the same process can bypass the
+  store (see `limitations.md`).
 - There is no signing key in this build (checkpoints are not built).
 
 ## Attacks, controls and tests
@@ -72,7 +77,7 @@ Further controls covered by tests, outside the twelve scenarios:
 
 | Threat | Control | Tests |
 |---|---|---|
-| Approval reused, swapped, expired, or given by the case opener | The approval is bound to a hash of action, target, case, evidence, policy hash and account state; single use; TTL; self-approval refused; state re-read before the write | `test_approval.py::test_approve_then_consume_once_then_replay`, `test_expired`, `test_self_approval_denied`, `test_concurrent_consume_exactly_one`; `test_executor_execute.py::test_state_changed_after_approval`, `test_replay_of_consumed_approval_refused`; `test_cli.py::test_self_approval_rejected`; `test_review_fixes.py::test_i3_policy_edit_between_run_and_approve`, `test_i4_expiry_settled_by_approve`, `test_i4_reject_closes_case` |
+| Approval reused, swapped, expired, or given by the case opener, an unknown approver or with a wrong PIN | Demo-level approver PIN (salted hash in the policy) checked inside the approval store; the approval is bound to a hash of action, target, case, evidence, policy hash and account state; single use; TTL; self-approval refused; state re-read before the write | `test_approval.py::test_approve_then_consume_once_then_replay`, `test_expired`, `test_self_approval_denied`, `test_concurrent_consume_exactly_one`; `test_executor_execute.py::test_state_changed_after_approval`, `test_replay_of_consumed_approval_refused`; `test_cli.py::test_self_approval_rejected`; `test_pins.py` (unknown approver, wrong PIN, opener refused in `decide` and in `shield approve`; PIN never logged; piped and empty stdin); `test_review_fixes.py::test_i3_policy_edit_between_run_and_approve`, `test_i4_expiry_settled_by_approve`, `test_i4_reject_closes_case` |
 | Policy edited mid-run | `PolicyGuard` compares the file with the loaded policy before each gateway attempt and in the executor; once tampering is seen the gateway denies every later call | `test_policy.py::test_guard_detects_edit`; `test_gateway.py::test_check7_policy_tamper_sticky`; `test_executor_execute.py::test_execute_policy_tampered_refused` |
 | Logging fails | The intent entry is written before the call; if it fails, the call or write is not made | `test_gateway.py::test_check8_log_failure_blocks_call`, `test_executor_intent_failure_blocks_write`; `test_executor_execute.py::test_action_intent_log_failure_means_no_write` |
 | Hostile text on the approver's screen | Record text is escaped and stripped of control characters | `test_approval_screen.py::test_untrusted_markup_inert`, `test_strip_controls` |

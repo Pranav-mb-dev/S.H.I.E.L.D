@@ -150,8 +150,9 @@ Each of these changes behaviour. Most make the build stricter.
   `approvers:` list mapping each approver id to a salted PBKDF2-SHA256 hash of a PIN
   (50,000 iterations, 16-byte random salt; `shield/core/pins.py`). `ApprovalStore.decide`
   refuses, and logs a DENIAL for, an unknown id, a wrong PIN, or the case opener (FR-80), in
-  that order; `shield approve` reads the PIN with hidden input and runs the same check
-  before showing the screen. Its limits:
+  that order; `shield approve` reads the PIN with hidden input at a terminal, or one line
+  from stdin when stdin is piped (unattended runs; an empty line or EOF is refused), and
+  runs the same check before showing the screen. Its limits:
   - the PIN hashes live in the policy file, so anyone who can edit `policy.yaml` before a
     run can add an approver or change a PIN (an edit after the run is refused
     `POLICY_TAMPERED` at execute);
@@ -162,7 +163,8 @@ Each of these changes behaviour. Most make the build stricter.
 
   The demo PINs, for the seeded synthetic data only, are `APR-01` = `246810`, `INV-01` =
   `135791` and `INV-02` = `975313` (also in `shield/harness/demo_pins.py`). They are not
-  secrets. To add an approver, generate a hash with
+  secrets: they are deliberately public credentials for synthetic data, a conscious
+  exception to NFR-10 so the demo can be run by anyone. To add an approver, generate a hash with
   `python -c "from shield.core.pins import hash_pin; print(hash_pin('1234'))"` (with your own
   PIN) and add `<id>: "<hash>"` under `approvers:`. A malformed hash or an empty id makes the
   policy fail to load.

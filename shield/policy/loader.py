@@ -123,6 +123,9 @@ def _parse_bytes(data: bytes, path: Path) -> tuple[Policy, str]:
         raise PolicyError(f"invalid YAML in {path}: {e}") from e
     if not isinstance(raw, dict):
         raise PolicyError(f"policy {path} must be a mapping")
+    if "approvers" not in raw:
+        raise PolicyError(f"policy {path} has no `approvers` list (it predates approver PINs); "
+                          f"run `shield seed --reset` to install the current policy")
     try:
         pol = Policy.model_validate(raw)
     except ValidationError as e:

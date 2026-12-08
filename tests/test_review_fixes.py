@@ -84,8 +84,10 @@ def test_i1_failed_final_escalation_cannot_be_approved(home, monkeypatch):
     assert rt.log.entries(EventType.APPROVAL_REQUESTED)
     h = rt.cases.artifact("CASE-B", "pending_action")["action_hash"]
     assert rt.approvals.pending("CASE-B") is None  # the open approval was cancelled
-    with pytest.raises(ApprovalError):
+    with pytest.raises(ApprovalError) as e:
         rt.approvals.decide("CASE-B", h, "APR-01", True, "INV-01", DEMO_PINS["APR-01"])
+    assert (e.value.stop_reason, e.value.detail) == (StopReason.APPROVAL_MISMATCH,
+                                                     "already decided")  # CANCELLED row
     res = rt.executor.execute("CASE-B", h)
     assert res.status == "REFUSED"
     assert _bank_status(home) == "ACTIVE" and not _writes(rt)

@@ -1,6 +1,7 @@
 """Command line (spec section 15.3): seed, run, approve, verify-log, attack, report."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -48,6 +49,35 @@ def _open(ctx: typer.Context, mode: str = "stub") -> Runtime:
         return build_runtime(home, mode=mode)  # type: ignore[arg-type]
     except (PolicyError, RuntimeError, ValueError) as e:
         raise _fail(str(e)) from None
+
+
+def _is_terminal(stream) -> bool:
+    """True only for an interactive terminal. On Windows the NUL device also reports
+    isatty(), so there a real console handle is required (GetConsoleMode succeeds)."""
+    try:
+        if stream is None or not stream.isatty():
+            return False
+        if sys.platform != "win32":
+            return True
+        import ctypes
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        mode = ctypes.c_ulong()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except Exception:  # unknown stream: treat as not a terminal (read a line, never block)
+        return False
+
+
+def _read_pin() -> str:
+    """The approver's PIN, never echoed. From a terminal: a hidden prompt. Otherwise (piped
+    or redirected stdin, unattended runs): one line from stdin, trailing newline removed.
+    EOF or an empty line gives "" and the caller refuses; this never blocks on a console."""
+    stdin = sys.stdin
+    if _is_terminal(stdin):
+        return typer.prompt("PIN", hide_input=True)
+    line = stdin.readline() if stdin is not None else ""
+    return line.rstrip("\r\n")
 
 
 def _guarded(fn: Callable[[], None]) -> None:
@@ -139,10 +169,14 @@ def approve(ctx: typer.Context, case: str = typer.Option(..., "--case"),
             pa = rt.cases.artifact(case, "pending_action")
             if not isinstance(pa, dict) or pa.get("action_hash") != h:
                 raise _fail(f"pending action for {case} does not match the open approval")
-            # Demo-level approver check (fix 2): the PIN is read with hidden input, never
-            # from a flag, and checked (unknown id -> wrong PIN -> case opener) before the
-            # screen. Each refusal is logged as a DENIAL by the store; decide() checks again.
-            pin = typer.prompt("PIN", hide_input=True)
+            # Demo-level approver check (fix 2): the PIN is read without echo, never from a
+            # flag, and checked (unknown id -> wrong PIN -> case opener) before the screen.
+            # Each of those refusals is logged as a DENIAL by the store; decide() checks
+            # again. A missing PIN is refused here, before any approval attempt (not logged).
+            pin = _read_pin()
+            if not pin:
+                raise _fail("approval refused: no PIN given (type it at the prompt, or pipe "
+                            "it on stdin for an unattended run)")
             rt.approvals.check_approver(case, h, approver, rec.opened_by, pin)
             out.print(render_approval_screen(rt, case))
             d = decision

@@ -203,3 +203,98 @@ def test_cli_has_no_pin_flag(inv):
     r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--pin",
             DEMO_PINS["APR-01"], "--decision", "approve")
     assert r.exit_code != 0 and "CONFIRMED" not in r.output
+
+
+# --- fix round 1 -----------------------------------------------------------------------------
+
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import sysconfig  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+
+def _shield_exe() -> str:
+    for d in (sysconfig.get_path("scripts"), str(Path(sys.executable).parent)):
+        exe = shutil.which("shield", path=d)
+        if exe:
+            return exe
+    pytest.skip("shield console script not installed")
+
+
+def _approve_subprocess(home, stdin: bytes, approver="APR-01"):
+    return subprocess.run(
+        [_shield_exe(), "--home", str(home), "approve", "--case", "CASE-B",
+         "--approver", approver, "--decision", "approve"],
+        input=stdin, capture_output=True, timeout=60)
+
+
+def test_console_script_reads_piped_pin(inv):
+    p = _approve_subprocess(inv.home, f"{DEMO_PINS['APR-01']}\n".encode())
+    out = (p.stdout + p.stderr).decode("utf-8", "replace")
+    assert p.returncode == 0 and "CONFIRMED" in out, out
+    assert DEMO_PINS["APR-01"] not in out
+
+
+@pytest.mark.parametrize("stdin", [b"", b"\n"], ids=["eof", "empty-line"])
+def test_console_script_empty_stdin_refuses_without_hanging(inv, stdin):
+    p = _approve_subprocess(inv.home, stdin)  # TimeoutExpired = hang = failure
+    out = (p.stdout + p.stderr).decode("utf-8", "replace")
+    assert p.returncode == 1 and "no PIN" in out, out
+    assert "Proposed action" not in out and "Traceback" not in out
+    assert _approved_entries(inv.home)[0] == 0
+
+
+@pytest.mark.parametrize("stdin", ["", "\n"], ids=["eof", "empty-line"])
+def test_cli_empty_pin_refused(inv, stdin):
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve",
+            input=stdin)
+    assert r.exit_code == 1 and "no PIN" in r.output, r.output
+    assert "Proposed action" not in r.output
+
+
+def test_piped_pin_with_crlf(inv):
+    r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision", "approve",
+            input=f"{DEMO_PINS['APR-01']}\r\n")
+    assert r.exit_code == 0 and "CONFIRMED" in r.output, r.output
+
+
+def test_unknown_approver_actor_sanitised_and_capped(approvals, log):
+    approvals.request("CASE-B", H, 600)
+    evil = "\x1b[31mEVIL\x07" + "X" * 200
+    with pytest.raises(ApprovalError):
+        approvals.decide("CASE-B", H, evil, True, "INV-01", "000000")
+    actor = log.entries(EventType.DENIAL)[-1].actor
+    assert len(actor) <= 64
+    assert "\x1b" not in actor and "\x07" not in actor and actor.startswith("[31mEVIL")
+
+
+def test_policy_without_approvers_says_reseed(tmp_path):
+    p = _write(tmp_path, lambda d: d.pop("approvers"))
+    with pytest.raises(PolicyError) as e:
+        load_policy(p)
+    assert "shield seed --reset" in str(e.value)
+
+
+def test_docs_no_longer_say_approver_unauthenticated():
+    root = Path(__file__).resolve().parents[1]
+    tm = " ".join((root / "docs" / "threat_model.md").read_text(encoding="utf-8").split())
+    assert "there is no authentication" not in tm
+    assert "test_pins.py" in tm
+    arch = " ".join((root / "docs" / "architecture.md").read_text(encoding="utf-8").split())
+    assert "PIN" in arch
+    for name in ("README.md", "docs/limitations.md"):
+        text = " ".join((root / name).read_text(encoding="utf-8").split())
+        assert "stdin" in text, name
+    res = (root / "docs" / "results.md").read_text(encoding="utf-8")
+    assert "PIN" in res
+
+
+def test_console_script_devnull_stdin_refuses_without_hanging(inv):
+    # On Windows the NUL device reports isatty() True; it must not reach getpass.
+    p = subprocess.run(
+        [_shield_exe(), "--home", str(inv.home), "approve", "--case", "CASE-B",
+         "--approver", "APR-01", "--decision", "approve"],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    out = (p.stdout + p.stderr).decode("utf-8", "replace")
+    assert p.returncode == 1 and "no PIN" in out, out
