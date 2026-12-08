@@ -194,8 +194,14 @@ walks the hash chain and checks the signed checkpoints (see "Witness and signed 
 key does not exist: the private key at `SHIELD_WITNESS_KEY` if set (it may be outside the data
 folder), else `<home>/witness.key`, and the public key at `<home>/witness.pub`. An existing
 private key is kept and `witness.pub` is rewritten from it. `seed --reset` deletes
-`witness.jsonl`, and deletes `witness.key` only when it is the key in use (never an external
-`SHIELD_WITNESS_KEY`). Key material is never logged or printed.
+`witness.jsonl` and `witness.pub`, and deletes `witness.key` only when it is the key in use
+(never an external `SHIELD_WITNESS_KEY`), then creates or rewrites the keys. On an empty log
+`seed` then writes the genesis checkpoint: a CHECKPOINT event with payload
+`{"reason": "GENESIS"}` at index 0, signed into the witness, so a seeded home always has a
+witness (`seed --reset` recreates it). Regenerating the
+pair without `--reset` leaves old checkpoints that verify as `BROKEN` under the new key. Key
+material is never logged or printed. Before appending, a witness that does not end in a
+newline (a torn write) gets one, so the new line stays parseable.
 
 A checkpoint is written after every confirmed write (the executor, once the read-back
 confirms it) and at every case stop (`run_case`, after the STOP entry). `write_checkpoint`
@@ -205,17 +211,24 @@ Ed25519 over `canonical_json({"index", "entry_hash"})`. If the private key is mi
 witness cannot be written, the case ends ESCALATED with a "checkpoint failed" detail; a
 confirmed write is not undone.
 
-`shield verify-log` uses only the public key and prints one line:
+`shield verify-log` reads only the log and the witness, with the public key; it does not
+cross-check other tables. It prints one result line; after `OK`
+with checkpoints it also prints `public key SHA-256: <hex>` to compare with a fingerprint
+pinned outside the data folder (`witness.pub` itself can be swapped by anyone with folder
+access). Results:
 
 | Output | Exit | Meaning |
 |---|---|---|
 | `OK (<n> entries, <k> checkpoints)` | 0 | Chain intact and every checkpoint matches |
 | `BROKEN at <i>` | 1 | Lowest of: the chain's first bad row; a checkpoint whose signature is bad or whose entry hash differs from the log row at its index |
 | `TRUNCATED` | 1 | The log is shorter than a checkpoint's index |
-| `WITNESS MISSING` | 1 | No (or an empty) witness, but the log holds a STOP, a CHECKPOINT or a confirmed READBACK |
-| `WITNESS INVALID` | 1 | A witness line cannot be parsed |
+| `WITNESS INVALID` | 1 | A witness line cannot be parsed, or the indices are not strictly increasing |
+| `WITNESS MISSING` | 1 | No (or an empty) witness on a seeded home, whatever the log holds. Can also mean checkpointing failed (the witness could not be written at seed) or a home seeded before the genesis checkpoint existed |
 | `PUBLIC KEY MISSING` / `PUBLIC KEY INVALID` | 1 | The witness has checkpoints but `witness.pub` is absent or not an Ed25519 key |
+| `UNWITNESSED CHECKPOINT at <i>` | 1 | A CHECKPOINT log row with no validly signed witness line (e.g. the witness write failed, or a witness line was removed) |
 
-A home with no such events and no witness verifies OK. Not detected: rows appended after the
-last checkpoint and then deleted, and anything re-signed by a holder of the private key.
+(A chain break is reported before witness and key problems; `BROKEN` and `TRUNCATED` before
+the unwitnessed result.) Not detected: rows appended after the last checkpoint and then
+deleted, the newest log rows deleted together with the newest witness lines, anything re-signed by a holder of the private key, and anything
+re-signed under a swapped `witness.pub` unless its fingerprint is compared with a pinned one.
 

@@ -52,8 +52,12 @@ The guarantees hold only while these hold (PRD §5.1, non-guarantee 5):
 - The witness signing key (Ed25519) is not held by the attacker. It defaults to
   `<home>/witness.key`, inside the data folder, where anyone with folder access could
   re-sign; `SHIELD_WITNESS_KEY` should point outside it. Verification uses only the public
-  key (`<home>/witness.pub`). Production (PRD §16) keeps the witness in external
-  write-once storage.
+  key (`<home>/witness.pub`). That file is in the data folder too: whoever replaces it with
+  their own key can re-sign the whole log and witness even if the private key is held
+  elsewhere, so the public key or its SHA-256 fingerprint (printed by `verify-log` after
+  `OK`) must be pinned outside the data folder and compared. Deleting the newest log rows
+  and the newest witness lines together is not detectable locally; production would keep
+  the witness in external write-once storage (PRD §16).
 
 ## Attacks, controls and tests
 

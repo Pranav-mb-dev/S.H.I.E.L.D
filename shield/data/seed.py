@@ -7,14 +7,21 @@ from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
 
+from shield.core.audit_log import AuditLog
+from shield.core.blobs import BlobStore
 from shield.core.checkpoint import (
+    GENESIS,
     PRIVATE_KEY_FILE,
     PUBLIC_KEY_FILE,
     WITNESS_FILE,
+    Signer,
     ensure_keypair,
     private_key_path,
+    write_checkpoint,
 )
+from shield.core.clock import SystemClock
 from shield.core.db import open_core_db
+from shield.policy.loader import load_policy
 
 SEED_NOW = datetime(2026, 11, 30, tzinfo=timezone.utc)
 
@@ -102,7 +109,18 @@ def seed(home: Path, reset: bool = False) -> None:
     pol = home / "policy.yaml"
     if not pol.exists():
         shutil.copyfile(str(files("shield.policy").joinpath("policy.yaml")), pol)
-    open_core_db(home / "core.db").close()
     # Witness signing key pair (FR-14): generated if absent, else kept; the public key is
     # (re)written from it. Key material is never printed.
-    ensure_keypair(private_key_path(home), home / PUBLIC_KEY_FILE)
+    key = private_key_path(home)
+    ensure_keypair(key, home / PUBLIC_KEY_FILE)
+    # Genesis checkpoint: on an empty log, the first entry is a CHECKPOINT (reason GENESIS)
+    # at index 0, signed into the witness, so a seeded home always has a witness.
+    core = open_core_db(home / "core.db")
+    try:
+        log = AuditLog(core, BlobStore(core), SystemClock())
+        if not log.entries():
+            write_checkpoint(log, Signer(key), home / WITNESS_FILE,
+                             policy_hash=load_policy(pol).policy_hash,
+                             payload={"reason": GENESIS})
+    finally:
+        core.close()

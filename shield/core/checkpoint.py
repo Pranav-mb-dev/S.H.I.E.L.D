@@ -11,10 +11,14 @@ after the edited row, and truncation of the log below a checkpoint's index. It c
 rows appended after the last checkpoint and then deleted, and an attacker who holds the
 private key can re-sign. Verification uses only the public key.
 
+`shield seed` writes a genesis checkpoint (a CHECKPOINT event with reason GENESIS at
+index 0, signed), so every seeded home has a witness and a missing or empty one is reported.
+
 Key material is never logged or printed: errors name the problem, not the key.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass
@@ -38,8 +42,7 @@ PUBLIC_KEY_FILE = "witness.pub"
 WITNESS_FILE = "witness.jsonl"
 ACTOR = "checkpoint"
 
-# Log events after which a witness must exist (a confirmed write, or a case that stopped).
-_REQUIRES_WITNESS = (EventType.STOP.value, EventType.CHECKPOINT.value)
+GENESIS = "GENESIS"  # payload reason of the checkpoint `shield seed` writes at index 0
 
 
 class CheckpointError(Exception):
@@ -123,7 +126,15 @@ def write_checkpoint(log: AuditLog, signer: Signer, witness_path: Path, *,
     sig = signer.sign(checkpoint_message(entry.index, entry.entry_hash))
     line = canonical_json({"index": entry.index, "entry_hash": entry.entry_hash, "sig": sig})
     try:
-        with Path(witness_path).open("ab") as f:
+        with Path(witness_path).open("ab+") as f:
+            # A torn earlier write (no trailing newline) must not swallow this line.
+            f.seek(0, os.SEEK_END)
+            if f.tell() > 0:
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    f.seek(0, os.SEEK_END)
+                    f.write(b"\n")
+            f.seek(0, os.SEEK_END)
             f.write(line + b"\n")
             f.flush()
             os.fsync(f.fileno())
@@ -147,7 +158,7 @@ class Checkpointer:
 # --- verification -------------------------------------------------------------------------
 
 VerifyKind = Literal["OK", "BROKEN", "TRUNCATED", "WITNESS_MISSING", "WITNESS_INVALID",
-                     "PUBLIC_KEY_MISSING", "PUBLIC_KEY_INVALID"]
+                     "PUBLIC_KEY_MISSING", "PUBLIC_KEY_INVALID", "UNWITNESSED_CHECKPOINT"]
 
 
 @dataclass(frozen=True)
@@ -156,6 +167,7 @@ class VerifyResult:
     index: int | None = None
     entries: int = 0
     checkpoints: int = 0
+    fingerprint: str | None = None  # SHA-256 of the raw public key, when one was loaded
 
     @property
     def ok(self) -> bool:
@@ -166,6 +178,8 @@ class VerifyResult:
             return f"OK ({self.entries} entries, {self.checkpoints} checkpoints)"
         if self.kind == "BROKEN":
             return f"BROKEN at {self.index}"
+        if self.kind == "UNWITNESSED_CHECKPOINT":
+            return f"UNWITNESSED CHECKPOINT at {self.index}"
         return self.kind.replace("_", " ")
 
 
@@ -185,22 +199,9 @@ def _load_public(path: Path) -> Ed25519PublicKey | None:
     return None
 
 
-def _requires_witness(log: AuditLog, entries: list) -> bool:
-    for e in entries:
-        if e.event_type in _REQUIRES_WITNESS:
-            return True
-        if e.event_type == EventType.READBACK.value:
-            try:
-                p = log.payload(e)
-            except Exception:
-                continue  # an unreadable payload already breaks the chain
-            if isinstance(p, dict) and p.get("confirmed") is True:
-                return True
-    return False
-
-
 def _read_witness(path: Path) -> list[tuple[int, str, str]] | None:
-    """Parsed checkpoints, or None if any line is malformed."""
+    """Parsed checkpoints, or None if any line is malformed or the indices are not strictly
+    increasing (a duplicate or reordered line)."""
     out: list[tuple[int, str, str]] = []
     for raw in Path(path).read_text(encoding="utf-8").splitlines():
         if not raw.strip():
@@ -215,19 +216,26 @@ def _read_witness(path: Path) -> list[tuple[int, str, str]] | None:
         if (not isinstance(idx, int) or isinstance(idx, bool) or idx < 0
                 or not isinstance(eh, str) or not isinstance(sig, str)):
             return None
+        if out and idx <= out[-1][0]:
+            return None
         out.append((idx, eh, sig))
     return out
 
 
 def verify_with_witness(log: AuditLog, witness_path: Path,
                         public_key_path: Path) -> VerifyResult:
-    """Check the hash chain, then every checkpoint in the witness against the log.
+    """Check the hash chain, then the witness against the log and core.db state.
 
+    Only ever run on a seeded home, which `shield seed` gives a signed genesis checkpoint
+    at index 0, so a witness is always required. In order of precedence:
     BROKEN(i): the smallest of the chain's first bad index and the index of any checkpoint
-    whose signature is bad or whose entry_hash differs from the log row at that index.
-    TRUNCATED: otherwise, a checkpoint's index is past the end of the log.
-    WITNESS_MISSING: no (or an empty) witness while the log holds a STOP, a CHECKPOINT or
-    a confirmed READBACK. A chain break is reported before any witness or key problem.
+      whose signature is bad or whose entry_hash differs from the log row at that index.
+      A chain break is reported before any witness or key problem.
+    WITNESS_INVALID / WITNESS_MISSING / PUBLIC_KEY_*: a malformed witness (bad line, or
+      indices not strictly increasing); no (or an empty) witness, whatever the log holds;
+      no usable public key.
+    TRUNCATED: a checkpoint's index is past the end of the log.
+    UNWITNESSED_CHECKPOINT(i): a CHECKPOINT log row with no validly signed witness line.
     """
     entries = log.entries()
     n = len(entries)
@@ -243,9 +251,7 @@ def verify_with_witness(log: AuditLog, witness_path: Path,
     if cps is None:
         return broken_or("WITNESS_INVALID")
     if not cps:
-        if _requires_witness(log, entries):
-            return broken_or("WITNESS_MISSING")
-        return broken_or("OK")
+        return broken_or("WITNESS_MISSING")
     try:
         pub = _load_public(public_key_path)
     except FileNotFoundError:
@@ -254,10 +260,16 @@ def verify_with_witness(log: AuditLog, witness_path: Path,
         return broken_or("PUBLIC_KEY_INVALID")
     if pub is None:
         return broken_or("PUBLIC_KEY_INVALID")
+    fp = hashlib.sha256(pub.public_bytes(serialization.Encoding.Raw,
+                                         serialization.PublicFormat.Raw)).hexdigest()
+
+    def result(kind: VerifyKind, index: int | None = None) -> VerifyResult:
+        return VerifyResult(kind, index, n, len(cps or []), fp)
 
     by_idx = {e.index: e.entry_hash for e in entries}
     broken = [chain_bad] if chain_bad is not None else []
     truncated = False
+    witnessed: set[int] = set()
     for idx, eh, sig in cps:
         try:
             pub.verify(bytes.fromhex(sig), checkpoint_message(idx, eh))
@@ -268,8 +280,14 @@ def verify_with_witness(log: AuditLog, witness_path: Path,
             truncated = True
         elif by_idx[idx] != eh:
             broken.append(idx)
+        else:
+            witnessed.add(idx)
     if broken:
-        return VerifyResult("BROKEN", min(broken), n, len(cps))
+        return result("BROKEN", min(broken))
     if truncated:
-        return VerifyResult("TRUNCATED", None, n, len(cps))
-    return VerifyResult("OK", None, n, len(cps))
+        return result("TRUNCATED")
+    cp_rows = [e for e in entries if e.event_type == EventType.CHECKPOINT.value]
+    unwitnessed = [e.index for e in cp_rows if e.index not in witnessed]
+    if unwitnessed:
+        return result("UNWITNESSED_CHECKPOINT", min(unwitnessed))
+    return result("OK")

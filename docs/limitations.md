@@ -136,20 +136,36 @@ Each of these changes behaviour. Most make the build stricter.
   while the signing key is safe.** `verify_chain()` detects an edited or missing entry in the
   middle and a changed payload. On its own it misses a full rewrite (the hashes are plain
   SHA-256, so anyone with write access to `core.db` can recompute every later entry hash)
-  and entries removed from the end. Signed checkpoints now detect both: after every
-  confirmed write and at every case stop, an Ed25519 signature over `{index, entry_hash}` of
-  the log head is appended to `witness.jsonl`, and `shield verify-log` reports a rewrite as
+  and entries removed from the end. Signed checkpoints now detect both: `shield seed` writes
+  a genesis checkpoint (a CHECKPOINT event with reason GENESIS at index 0), and after every
+  confirmed write and at every case stop an Ed25519 signature over `{index, entry_hash}` of
+  the log head is appended to `witness.jsonl`. `shield verify-log` reports a rewrite as
   `BROKEN at` the first checkpoint at or after the edited row, and a log shorter than a
-  checkpoint's index as `TRUNCATED`. It reports `WITNESS MISSING` if the witness is missing
-  or empty while the log holds a case stop or a confirmed write. Residual risks:
+  checkpoint's index as `TRUNCATED`. On a seeded home (one `verify-log` will open: `core.db`,
+  `bank.db` and `policy.yaml` present) a missing or empty witness is always `WITNESS
+  MISSING`, whatever the log holds. `WITNESS MISSING` can also mean checkpointing failed
+  rather than tampering, for example the witness could not be written at seed, or the home
+  was seeded by a build without the genesis checkpoint (reseed with `--reset`). A CHECKPOINT
+  log row with no signed witness line gives `UNWITNESSED CHECKPOINT at <i>` (for example the
+  witness write failed during approve). `verify-log` reads only the log and the witness; it
+  does not cross-check the idempotency, case or bank tables, so a confirmed write whose
+  checkpoint failed before its CHECKPOINT row was logged still verifies OK (the case itself
+  is ESCALATED). Residual risks:
   - Rows appended after the last checkpoint and then deleted are not detected.
+  - Deleting the newest log rows and the newest witness lines together is not detectable
+    locally: the remaining checkpoints still verify. Production would keep the witness in
+    external write-once storage (PRD §16).
   - Whoever holds the private key can re-sign a rewritten log and witness. By default the
     key is `<home>/witness.key`, inside the data folder, so anyone with access to that
     folder can re-sign; set `SHIELD_WITNESS_KEY` to a path outside it. The witness file
     itself is a plain local file: deleting its last lines together with the log tail is
     not detected. Production (PRD §16) keeps the witness in external write-once storage.
-  - If the whole log is rewritten without any case stop, confirmed write or checkpoint
-    event, and the witness is deleted, verification has nothing to compare against.
+  - `witness.pub` is in the data folder. Replacing it with another key defeats verification
+    even when the private key is held elsewhere; pin the public key or its SHA-256
+    fingerprint (printed by `verify-log` after `OK`) outside the data folder.
+  - Regenerating the key pair without `seed --reset` (for example deleting `witness.key`
+    and reseeding, or pointing `SHIELD_WITNESS_KEY` at a new key) makes the old checkpoints
+    verify as `BROKEN` against the new public key.
   - If the signing key is missing when a checkpoint is due, the case ends ESCALATED (a
     confirmed write is not undone). PRD §5.1 assumes the trusted core, including its
     database and signing key, is not compromised.

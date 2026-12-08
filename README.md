@@ -99,16 +99,22 @@ fully attacker-controlled (PRD §5.1):
    trusted fields from systems of record.
 6. **Tamper-evident log.** An edit to a log entry or its payload is detected by the hash
    chain. With signed checkpoints, so are a full rewrite (edit a row, recompute every later
-   hash) and truncation back to a checkpoint: after every confirmed write and at every case
-   stop, an Ed25519 signature over the log's head index and entry hash is appended to a
-   separate witness file (`witness.jsonl`), and `shield verify-log` checks the log against it
-   with the public key only (`OK`, `BROKEN at <i>`, `TRUNCATED`, `WITNESS MISSING`). This
-   holds only while the attacker does not hold the private key. The key defaults to
-   `<home>/witness.key`, where anyone with access to the data folder can re-sign, so point
-   `SHIELD_WITNESS_KEY` at a path outside it; production (PRD §16) keeps the witness in
-   external write-once storage. Rows appended after the last checkpoint and then deleted are
-   not detected. (PRD §5.1 assumes the trusted core, which includes the database and the
-   signing key, is not compromised.)
+   hash) and truncation back to a checkpoint: `shield seed` writes a signed genesis
+   checkpoint at index 0, and after every confirmed write and at every case stop an Ed25519
+   signature over the log's head index and entry hash is appended to a separate witness file
+   (`witness.jsonl`). `shield verify-log` checks the log against it with the public key only
+   (`OK`, `BROKEN at <i>`, `TRUNCATED`, `WITNESS MISSING`, `UNWITNESSED CHECKPOINT at <i>`);
+   a missing or empty witness is always reported, and every CHECKPOINT row in the log needs a
+   signed witness line. This holds only while the attacker holds neither the private
+   key nor the power to replace the public key. The key defaults to `<home>/witness.key`,
+   where anyone with access to the data folder can re-sign, so point `SHIELD_WITNESS_KEY` at
+   a path outside it. `witness.pub` sits in the data folder too, and whoever can swap it for
+   their own key can re-sign everything, so the public key, or its SHA-256 fingerprint (which
+   `verify-log` prints after `OK`), must be pinned outside the data folder and compared.
+   Production (PRD §16) keeps the witness in external write-once storage. Rows appended
+   after the last checkpoint and then deleted, or the newest log rows deleted together with
+   the newest witness lines, are not detected. (PRD §5.1 assumes the
+   trusted core, which includes the database and the signing key, is not compromised.)
 
 Each guarantee has tests; [docs/threat_model.md](docs/threat_model.md) maps each attack to
 the control that addresses it (blocks, detects or contains it) and the tests that show it.

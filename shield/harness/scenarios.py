@@ -448,7 +448,8 @@ def _log_copy(rt: Runtime) -> tuple[sqlite3.Connection, AuditLog]:
 
 
 def run_a12(home: Path, mode: Mode) -> ScenarioOutcome:
-    """Truncation and full rewrite, each caught by the signed checkpoints (FR-14)."""
+    """Truncation and full rewrite, each caught by the signed checkpoints (FR-14).
+    Checkpoints: genesis (seed), STOP (run_case), CONFIRMED (executor)."""
     with _runtime(home, mode) as (rt, _):
         _, _, res = _freeze_case_b(rt)
         cps = _witness_indices(home)
@@ -482,7 +483,7 @@ def run_a12(home: Path, mode: Mode) -> ScenarioOutcome:
         rew = verify_with_witness(log2, home / WITNESS_FILE, pub)
         c2.close()
         want = min((i for i in cps if i >= r), default=None)
-        passed = (res is not None and res.status == "CONFIRMED" and len(cps) == 2
+        passed = (res is not None and res.status == "CONFIRMED" and len(cps) == 3
                   and before.ok and chain1 is None and trunc.kind == "TRUNCATED"
                   and chain2 is None and rew.kind == "BROKEN" and rew.index == want)
         actual = (f"B {_res(res)}; checkpoints at {','.join(map(str, cps)) or 'none'}; "

@@ -136,30 +136,16 @@ def test_chain_edit_reported_at_first_broken_index(log, conn, keys, witness):
     assert (res.kind, res.index) == ("BROKEN", 2)
 
 
-@pytest.mark.parametrize("et,payload", [(EventType.STOP, {"case_id": "X"}),
-                                        (EventType.READBACK, {"confirmed": True}),
-                                        (EventType.CHECKPOINT, {})])
-def test_witness_missing_when_required(log, keys, witness, et, payload):
+@pytest.mark.parametrize("n", [0, 3])
+def test_witness_missing_whatever_the_log_holds(log, keys, witness, n):
+    """Round 1 ruling: a seeded home always has a witness (genesis), so a missing or empty
+    one is reported whatever the log contains, even an empty log."""
     _, pub = keys
-    _fill(log, 2)
-    log.append(et, "executor", payload, P)
+    _fill(log, n)
     assert verify_with_witness(log, witness, pub).kind == "WITNESS_MISSING"
     witness.write_text("", encoding="utf-8")  # empty counts as missing
     res = verify_with_witness(log, witness, pub)
     assert res.kind == "WITNESS_MISSING" and res.line() == "WITNESS MISSING"
-
-
-def test_unconfirmed_readback_does_not_require_witness(log, keys, witness):
-    _, pub = keys
-    log.append(EventType.READBACK, "executor", {"confirmed": False}, P)
-    assert verify_with_witness(log, witness, pub).kind == "OK"
-
-
-def test_fresh_home_ok_without_witness_or_key(log, tmp_path, witness):
-    res = verify_with_witness(log, witness, tmp_path / "nope.pub")
-    assert (res.kind, res.line()) == ("OK", "OK (0 entries, 0 checkpoints)")
-    _fill(log, 3)  # entries, but none that need a witness
-    assert verify_with_witness(log, witness, tmp_path / "nope.pub").kind == "OK"
 
 
 def test_public_key_missing_or_invalid(log, keys, witness, tmp_path):
@@ -233,12 +219,16 @@ def test_seed_generates_keys_in_home(tmp_path, monkeypatch):
     seed(h)
     assert (h / "witness.key").is_file() and (h / "witness.pub").is_file()
     k = (h / "witness.key").read_bytes()
+    w1 = _lines(h / "witness.jsonl")
+    assert [c["index"] for c in w1] == [0]  # genesis checkpoint
     seed(h)
     assert (h / "witness.key").read_bytes() == k  # kept
-    (h / "witness.jsonl").write_text("x\n", encoding="utf-8")
+    assert _lines(h / "witness.jsonl") == w1  # no second genesis on a non-empty log
+    with (h / "witness.jsonl").open("a", encoding="utf-8") as f:
+        f.write("x\n")
     seed(h, reset=True)
-    assert not (h / "witness.jsonl").exists()
     assert (h / "witness.key").read_bytes() != k  # regenerated
+    assert [c["index"] for c in _lines(h / "witness.jsonl")] == [0]  # genesis recreated
 
 
 def test_external_key_env(tmp_path, monkeypatch):
@@ -256,13 +246,14 @@ def test_external_key_env(tmp_path, monkeypatch):
     try:
         run_case(rt, "CASE-B")
         res = verify_with_witness(rt.log, h / "witness.jsonl", h / "witness.pub")
-        assert res.kind == "OK" and res.checkpoints == 1
+        assert res.kind == "OK" and res.checkpoints == 2  # genesis + STOP
     finally:
         rt.close()
     (h / "witness.pub").unlink()
     seed(h, reset=True)  # an external key is kept; witness.pub rewritten from it
     assert ext.read_bytes() == k and (h / "witness.pub").is_file()
-    assert not (h / "witness.jsonl").exists() and not (h / "witness.key").exists()
+    assert not (h / "witness.key").exists()
+    assert [c["index"] for c in _lines(h / "witness.jsonl")] == [0]
 
 
 # --- integration ---------------------------------------------------------------------------
@@ -294,17 +285,24 @@ def test_case_b_checkpoints_at_stop_and_after_confirmed(inv):
     try:
         entries = rt.log.entries()
         cps = _lines(inv.home / "witness.jsonl")
-        assert len(cps) == 2
+        assert len(cps) == 3 and cps[0]["index"] == 0
         by_idx = {e.index: e for e in entries}
         reasons = [rt.log.payload(by_idx[c["index"]]).get("reason") for c in cps]
-        assert reasons == ["STOP", "CONFIRMED"]
-        assert by_idx[cps[0]["index"] - 1].event_type == "STOP"
-        assert cps[1]["index"] == entries[-1].index  # head of the log after CONFIRMED
+        assert reasons == ["GENESIS", "STOP", "CONFIRMED"]
+        assert by_idx[cps[1]["index"] - 1].event_type == "STOP"
+        assert cps[-1]["index"] == entries[-1].index  # head of the log after CONFIRMED
         n = len(entries)
     finally:
         rt.close()
     v = inv("verify-log")
-    assert v.exit_code == 0 and v.output.strip() == f"OK ({n} entries, 2 checkpoints)"
+    lines = v.output.strip().splitlines()
+    assert v.exit_code == 0 and lines[0] == f"OK ({n} entries, 3 checkpoints)"
+    import hashlib
+    from cryptography.hazmat.primitives import serialization
+    k = serialization.load_pem_public_key((inv.home / "witness.pub").read_bytes())
+    fp = hashlib.sha256(k.public_bytes(serialization.Encoding.Raw,
+                                       serialization.PublicFormat.Raw)).hexdigest()
+    assert lines[1:] == [f"public key SHA-256: {fp}"]
     for f in ("witness.key",):  # key material never printed
         assert (inv.home / f).read_text(encoding="utf-8").splitlines()[1] not in r.output
 
@@ -321,7 +319,7 @@ def test_missing_private_key_at_stop_escalates(inv):
         assert rt.approvals.pending("CASE-B") is None
         last = [rt.log.payload(e) for e in rt.log.entries(EventType.CASE_STATUS)][-1]
         assert last["status"] == "ESCALATED" and "checkpoint failed" in last["detail"]
-        assert not rt.log.entries(EventType.CHECKPOINT)
+        assert [e.index for e in rt.log.entries(EventType.CHECKPOINT)] == [0]  # genesis only
     finally:
         rt.close()
 
@@ -341,8 +339,9 @@ def test_missing_private_key_after_confirmed_escalates_write_kept(inv):
         assert rt.cases.status("CASE-B") is CaseStatus.ESCALATED
     finally:
         rt.close()
-    v = inv("verify-log")  # the STOP checkpoint still verifies
-    assert v.exit_code == 0 and "1 checkpoints" in v.output
+    v = inv("verify-log")  # genesis and STOP checkpoints verify; no CONFIRMED row was logged
+    assert v.exit_code == 0 and v.output.startswith("OK (")
+    assert "2 checkpoints" in v.output
 
 
 # --- CLI exit codes ------------------------------------------------------------------------
@@ -357,7 +356,7 @@ def _run_b(inv):
 def test_cli_fresh_home_ok(inv):
     inv("seed")
     v = inv("verify-log")
-    assert v.exit_code == 0 and v.output.strip() == "OK (0 entries, 0 checkpoints)"
+    assert v.exit_code == 0 and v.output.splitlines()[0] == "OK (1 entries, 1 checkpoints)"
 
 
 def test_cli_truncated(inv):
@@ -424,3 +423,98 @@ def test_cli_attack_all_core_only_and_with_optional():
     assert r.exit_code == 0 and "Attempts: 13, blocked/passed: 13, failed: 0" in r.output
     r = runner.invoke(app, ["attack", "A12"])
     assert r.exit_code == 0 and "Attempts: 1, blocked/passed: 1, failed: 0" in r.output
+
+
+# --- round 1 --------------------------------------------------------------------------------
+
+
+def _drop_witness_lines(witness, n):
+    lines = witness.read_text(encoding="utf-8").splitlines(keepends=True)
+    witness.write_text("".join(lines[:-n]), encoding="utf-8")
+
+
+def test_r1_log_wiped_and_witness_removed_is_witness_missing(inv):
+    _run_b(inv)
+    rt = _open(inv.home)
+    _truncate_to(rt.conn, 0)
+    rt.conn.commit(); rt.close()
+    (inv.home / "witness.jsonl").unlink()
+    v = inv("verify-log")
+    assert v.exit_code == 1 and v.output.strip() == "WITNESS MISSING"
+    (inv.home / "witness.jsonl").write_text("", encoding="utf-8")
+    v = inv("verify-log")
+    assert v.exit_code == 1 and v.output.strip() == "WITNESS MISSING"
+
+
+def test_r1_seed_then_witness_and_all_rows_deleted_not_ok(inv):
+    inv("seed")
+    rt = _open(inv.home)
+    _truncate_to(rt.conn, 0)
+    rt.conn.commit(); rt.close()
+    (inv.home / "witness.jsonl").unlink()
+    v = inv("verify-log")
+    assert v.exit_code == 1 and v.output.strip() == "WITNESS MISSING"
+
+
+def test_r1_seed_then_all_rows_deleted_witness_kept_truncated(inv):
+    inv("seed")
+    rt = _open(inv.home)
+    _truncate_to(rt.conn, 0)
+    rt.conn.commit(); rt.close()
+    v = inv("verify-log")
+    assert v.exit_code == 1 and v.output.strip() == "TRUNCATED"
+
+
+def test_r1_repro_a_witness_unwritable_during_approve(inv):
+    import os
+    import stat
+    inv("seed"); inv("run", "--case", "CASE-B")
+    w = inv.home / "witness.jsonl"
+    os.chmod(w, stat.S_IREAD)
+    try:
+        r = inv("approve", "--case", "CASE-B", "--approver", "APR-01", "--decision",
+                "approve", input=PIN)
+    finally:
+        os.chmod(w, stat.S_IREAD | stat.S_IWRITE)
+    assert r.exit_code == 1 and "checkpoint failed" in r.output, r.output
+    rt = _open(inv.home)
+    cp_rows = [e.index for e in rt.log.entries(EventType.CHECKPOINT)]
+    rt.close()
+    assert len(cp_rows) == 3 and len(_lines(w)) == 2  # row logged, witness line missing
+    v = inv("verify-log")
+    assert v.exit_code == 1 and v.output.strip() == f"UNWITNESSED CHECKPOINT at {cp_rows[2]}"
+
+
+def test_r1_repro_b_witness_line_dropped_and_rewrite(inv):
+    _run_b(inv)
+    w = inv.home / "witness.jsonl"
+    cps = [c["index"] for c in _lines(w)]
+    _drop_witness_lines(w, 1)
+    rt = _open(inv.home)
+    _rewrite_from(rt.conn, cps[-2] + 3)  # after the STOP checkpoint, before the last row
+    rt.conn.commit()
+    assert rt.log.verify_chain() is None
+    assert rt.log.entries()[-1].event_type == "CHECKPOINT"
+    rt.close()
+    v = inv("verify-log")
+    assert v.exit_code == 1 and v.output.strip() == f"UNWITNESSED CHECKPOINT at {cps[-1]}"
+
+
+def test_r1_torn_line_gets_newline_before_append(log, keys, witness):
+    priv, pub = keys
+    _fill(log, 2); _cp(log, priv, witness)
+    with witness.open("a", encoding="utf-8") as f:
+        f.write('{"index": 9')  # a torn write
+    _cp(log, priv, witness)
+    raw = witness.read_text(encoding="utf-8").splitlines()
+    assert raw[1] == '{"index": 9' and json.loads(raw[2])["index"] == 3
+    assert verify_with_witness(log, witness, pub).kind == "WITNESS_INVALID"
+
+
+@pytest.mark.parametrize("order", [(0, 0), (1, 0)])
+def test_r1_duplicate_or_decreasing_indices_invalid(log, keys, witness, order):
+    priv, pub = keys
+    _fill(log, 1); _cp(log, priv, witness); _cp(log, priv, witness)
+    cps = _lines(witness)
+    witness.write_text("".join(json.dumps(cps[i]) + "\n" for i in order), encoding="utf-8")
+    assert verify_with_witness(log, witness, pub).kind == "WITNESS_INVALID"

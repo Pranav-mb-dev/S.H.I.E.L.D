@@ -215,6 +215,9 @@ def verify_log(ctx: typer.Context) -> None:
                                       rt.home / PUBLIC_KEY_FILE)
             if res.ok:
                 out.print(res.line())
+                if res.fingerprint and res.checkpoints:
+                    # Compare with the fingerprint pinned outside the data folder.
+                    out.print(f"public key SHA-256: {res.fingerprint}")
                 return
             err.print(f"[red]{escape(res.line())}[/red]")
             raise typer.Exit(1)
