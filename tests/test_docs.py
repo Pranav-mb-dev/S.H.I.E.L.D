@@ -109,3 +109,10 @@ def test_results_has_measured_block_and_rehearsals():
     assert "Python" in block
     assert "TODO" not in text and "TBD" not in text
     _section(text, "Rehearsals")
+
+
+def test_limitations_documents_the_two_prd_deviations():
+    text = _text(ROOT / "docs" / "limitations.md")
+    sec = _section(text, "Deviations from the PRD")
+    assert "ESCALATED, not FAILED" in sec
+    assert "no auto-retry" in sec and "human must verify" in sec

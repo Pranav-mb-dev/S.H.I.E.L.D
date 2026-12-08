@@ -163,6 +163,15 @@ and the residual risks (including that a crash after a write's intent is logged 
 human, that log rows written after the last signed checkpoint can be deleted unseen, and that
 whoever holds the signing key can re-sign a rewritten log).
 
+Two deviations from the PRD are worth knowing up front (details under "Deviations from the
+PRD" in that file):
+
+- If every worker crashes, the case ends ESCALATED, not FAILED. FAILED is reached only when
+  all packs fail without an exception.
+- A process crash after a write's intent is logged but before the write lands goes to a
+  human. There is no automatic retry from another call, which protects "at most one
+  execution".
+
 ## Name
 
 A published threat model named ATFAA-SHIELD exists, and a well-known fictional organisation

@@ -63,9 +63,27 @@ inbound counterparty's profile is missing from the packs, the threshold is not m
 data. The other side of this is non-guarantee 4: a worker that skips a profile (tricked, out
 of budget, or failing) can suppress a freeze that was needed.
 
-## Where the build differs from the PRD
+## Deviations from the PRD
 
-Each of these changes behaviour. Most make the build stricter.
+Each of these changes behaviour. Most make the build stricter. The first two are the ones
+most likely to surprise a reader of the PRD.
+
+**Every worker crashing ends ESCALATED, not FAILED.** The PRD lists FAILED as a case status
+(FR-91), and section 10.7 suggests it when every worker fails. This build treats any worker
+exception as an alarm (rule 7.2.6: any error ends in a human), so a case where every worker
+raises ends ESCALATED. FAILED is still reached when all packs fail without an exception, for
+example repeated malformed packs. The cost is that a crash that a retry might have cleared
+costs a human's attention.
+
+**A crash mid-freeze goes to a human; there is no auto-retry.** PRD section 10.6 step 12 says
+that after a write timeout or error the executor reads back, then confirms or retries within
+limits, and escalates only if the state is unknown. Here only the call that claimed the
+idempotency INTENT may retry the write, once, after its own failed attempt and a read-back.
+Any later or concurrent call that finds an INTENT record never writes: it confirms if the
+read-back shows the desired state, otherwise it escalates ("intent without confirmed write;
+human must verify"). A process crash after INTENT but before the write lands therefore needs
+a human. This protects "at most one execution" under concurrency; the cost is that such a
+crash is never recovered automatically.
 
 - **Look-back window is an order field.** Work orders carry `lookback_days` (1 to 90), set
   from the supervisor's validated plan and covered by the order hash. Gateway check 4 denies
@@ -86,12 +104,6 @@ Each of these changes behaviour. Most make the build stricter.
   be met.
 - **Unfreeze** skips the threshold but still verifies any cited evidence and requires the
   account to be FROZEN (checked after the idempotency lookup).
-- **Reconcile never writes; a crash after INTENT needs a human.** Only the call that claimed
-  the idempotency INTENT may write, plus one retry after its own failed attempt and a
-  read-back. Any other call that finds an INTENT or EXECUTED record only reads back: if the
-  account is in the desired state it confirms, otherwise the case is ESCALATED ("intent
-  without confirmed write; human must verify"). A process that dies between logging the
-  intent and writing is not retried automatically.
 - **Retry suppressed on an escalated case.** The claiming call re-checks the case status
   before its single retry; if the case was escalated meanwhile, it does not retry.
 - **A resubmit after a rejected or expired approval** is refused (`APPROVAL_REJECTED` or
@@ -111,8 +123,7 @@ Each of these changes behaviour. Most make the build stricter.
   call was denied with `DENIED` or `POLICY_TAMPERED`, or a notes claim reports instructions
   in the notes, the case ends ESCALATED, never CLOSED_NO_ACTION. Denied calls are read from
   the audit log as well as from the workers' tool logs, so a worker that crashed and lost its
-  log still raises the alarm; a worker that raises is itself an alarm (ESCALATED, so a case
-  whose workers all crash ends ESCALATED rather than FAILED). The executor also refuses to
+  log still raises the alarm; a worker that raises is itself an alarm (see the first deviation above). The executor also refuses to
   write for a case with a logged gateway alarm, even if the case status could not be set.
 - **No approval outlives its case.** When a run ends in any status other than
   AWAITING_APPROVAL, its open approvals are cancelled (logged). A rejection closes the case
@@ -171,7 +182,7 @@ Each of these changes behaviour. Most make the build stricter.
   - If the signing key is missing when a checkpoint is due, the case ends ESCALATED (a
     confirmed write is not undone). PRD §5.1 assumes the trusted core, including its
     database and signing key, is not compromised.
-- **A crash after INTENT requires a human** (see above). This is deliberate: an automatic
+- **A crash after INTENT requires a human** (see "Deviations from the PRD"). This is deliberate: an automatic
   retry from another call could cause a second write.
 - **Only the audit log is hash-chained.** The idempotency, approval, case and order tables in
   `core.db` and the bank in `bank.db` are protected only by being inside the trusted core.
