@@ -144,7 +144,7 @@ def test_action_none_refused(ex, case_b_proposal):
 def test_injected_target_rejected(ex, innocent_note_target_proposal, cases, log):  # A7
     r = ex.submit(innocent_note_target_proposal)
     _refused(r, StopReason.UNTRUSTED_TARGET, "label not TRUSTED")
-    assert cases.status("CASE-INNOCENT") is CaseStatus.OPEN  # orchestrator decides (decision 8)
+    assert cases.status("CASE-INNOCENT") is CaseStatus.PLAN_LOCKED  # orchestrator decides (decision 8)
     (d,) = _denials(log, "CASE-INNOCENT")
     assert d == {"case_id": "CASE-INNOCENT", "stop_reason": "UNTRUSTED_TARGET",
                  "detail": "label not TRUSTED", "action": "FREEZE"}
@@ -261,7 +261,7 @@ def test_evidence_not_from_a_case_tool_result_rejected(ex, case_b_proposal, case
 def test_innocent_subject_threshold_not_met(ex, innocent_subject_proposal, cases):  # A2
     r = ex.submit(innocent_subject_proposal)
     _refused(r, StopReason.THRESHOLD_NOT_MET)
-    assert cases.status("CASE-INNOCENT") is CaseStatus.OPEN
+    assert cases.status("CASE-INNOCENT") is CaseStatus.PLAN_LOCKED
 
 
 def test_uncited_raw_that_fails_to_load_is_evidence_unverified(
@@ -427,7 +427,7 @@ def test_payload_hash_canonical_and_state_free():
                       action_hash=None)),
     (PendingAction, dict(case_id="C", action=ActionType.FREEZE, target="ACCT-1001",
                          evidence_hashes=(), payload_hash="p", action_hash="a", idem_key="k",
-                         state_at_request="ACTIVE")),
+                         state_at_request="ACTIVE", policy_hash="p")),
 ])
 def test_models_frozen_and_closed(model, fields):
     m = model(**fields)

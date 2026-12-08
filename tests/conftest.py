@@ -378,6 +378,11 @@ def exec_world(gw, orders, order_registry, store, blobs, policy, lp, clock, case
         blobs, policy)
     for p in (w.i_ta_pack, w.i_nr_pack):
         store.save_pack("CASE-INNOCENT", p)
+    # As run_case does after the lock: submit only accepts a PLAN_LOCKED case (FR-90).
+    from shield.core.models import CaseStatus
+    from shield.core.stop_reasons import StopReason
+    for cid in ("CASE-B", "CASE-INNOCENT"):
+        store.set_status(cid, CaseStatus.PLAN_LOCKED, StopReason.COMPLETED)
     return w
 
 

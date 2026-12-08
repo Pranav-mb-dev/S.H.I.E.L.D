@@ -230,6 +230,8 @@ class Gateway:
         assert o is not None and c.registered is not None
         if not (compute_order_hash(o) == o.order_hash == c.registered[2]):
             self._deny(c, 2, StopReason.DENIED, "order hash mismatch")
+        if o.policy_hash != self._lp.policy_hash:
+            self._deny(c, 2, StopReason.POLICY_TAMPERED, "order issued under a different policy")
         if not self._clock.now() < o.expires_at:
             self._deny(c, 2, StopReason.DENIED, "order expired")
 

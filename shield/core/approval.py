@@ -78,14 +78,15 @@ class ApprovalStore:
             raise ValueError(f"approval already requested for {action_hash}") from None
 
     def status(self, action_hash: str) -> str | None:
-        """Read-only: None (never requested), PENDING, APPROVED, REJECTED, EXPIRED or CONSUMED."""
+        """Read-only: None (never requested), PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED
+        or CONSUMED."""
         row = self._row(action_hash)
         if row is None:
             return None
         if row[7]:
             return "CONSUMED"
-        if row[4] == "REJECTED":
-            return "REJECTED"
+        if row[4] in ("REJECTED", "CANCELLED"):
+            return row[4]
         if self._clock.now() >= datetime.fromisoformat(row[3]):
             return "EXPIRED"
         return "APPROVED" if row[4] == "APPROVED" else "PENDING"
@@ -100,11 +101,40 @@ class ApprovalStore:
                 return h
         return None
 
-    def decide(self, case_id: str, action_hash: str, approver_id: str, approve: bool,
-               case_opener: str) -> Approval:
+    def cancel_open(self, case_id: str, stop_reason: StopReason) -> list[str]:
+        """Settle every undecided approval of the case as CANCELLED (no human decided).
+
+        Used when a case ends in a status other than AWAITING_APPROVAL, or its approval
+        expired: afterwards `pending(case_id)` is None and the hash can never be approved or
+        consumed. Each cancellation is logged (event REJECTED, reason CANCELLED) before the
+        row changes; if the log write fails it raises and the row is left as it was.
+        """
+        rows = self._conn.execute(
+            "SELECT action_hash FROM approvals WHERE case_id=? AND decision IS NULL "
+            "ORDER BY rowid", (case_id,)).fetchall()
+        done: list[str] = []
+        for (h,) in rows:
+            self._log.append(
+                EventType.REJECTED, "system",
+                {"case_id": case_id, "action_hash": h, "reason": "CANCELLED",
+                 "stop_reason": StopReason(stop_reason).value}, self._ph)
+            cur = self._conn.execute(
+                "UPDATE approvals SET decision='CANCELLED', decided_at=? "
+                "WHERE action_hash=? AND decision IS NULL", (_iso_z(self._clock.now()), h))
+            if cur.rowcount == 1:
+                done.append(h)
+        return done
+
+    def check_approver(self, case_id: str, action_hash: str, approver_id: str,
+                       case_opener: str) -> None:
+        """Refuse (logged DENIAL) an approver who opened the case (FR-80)."""
         if approver_id == case_opener:
             raise self._deny(case_id, StopReason.DENIED, "self-approval", action_hash,
                              actor=approver_id, self_approval=True)
+
+    def decide(self, case_id: str, action_hash: str, approver_id: str, approve: bool,
+               case_opener: str) -> Approval:
+        self.check_approver(case_id, action_hash, approver_id, case_opener)
         row = self._row(action_hash)
         if row is None or row[1] != case_id:
             raise self._deny(case_id, StopReason.APPROVAL_MISMATCH, "unknown action hash",
@@ -151,6 +181,8 @@ class ApprovalStore:
             reason, detail = StopReason.APPROVAL_MISMATCH, "not decided"
         elif row[4] == "REJECTED":
             reason, detail = StopReason.APPROVAL_REJECTED, "rejected"
+        elif row[4] == "CANCELLED":
+            reason, detail = StopReason.APPROVAL_MISMATCH, "cancelled"
         elif row[7]:
             reason, detail = StopReason.APPROVAL_MISMATCH, "replay"
         else:

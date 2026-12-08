@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
+from shield.core.alarms import audit_alarm
 from shield.core.approval import ApprovalError, ApprovalStore
 from shield.core.audit_log import AuditLog, AuditWriteError
 from shield.core.blobs import BlobStore
@@ -51,6 +52,12 @@ _TRANSIENT = (StopReason.TOOL_FAILURE, StopReason.TIMEOUT)
 _IDEM_ORDER = {IdemState.INTENT: 0, IdemState.EXECUTED: 1, IdemState.CONFIRMED: 2}
 INTENT_UNCONFIRMED = "intent without confirmed write; human must verify"
 
+# FR-90 allow-lists. submit: the locked plan (run_case), a re-submit while awaiting
+# approval (retry/reconcile), or a COMPLETE case (a follow-up action such as UNFREEZE, or a
+# retry that must report DUPLICATE). execute: only a case awaiting approval writes; a
+# COMPLETE case only reaches the read-only duplicate/reconcile path.
+_SUBMIT_FROM = (CaseStatus.PLAN_LOCKED, CaseStatus.AWAITING_APPROVAL, CaseStatus.COMPLETE)
+
 ExecStatus = Literal["PENDING_APPROVAL", "CONFIRMED", "REFUSED", "ESCALATED", "DUPLICATE"]
 
 
@@ -71,6 +78,7 @@ class PendingAction(_Frozen):
     action_hash: str
     idem_key: str
     state_at_request: str
+    policy_hash: str  # also inside payload_hash; stored so execute can compare it (I3)
 
 
 def payload_hash_of(action: ActionType, target: str, case_id: str,
@@ -151,10 +159,15 @@ class Executor:
         case = self._cases.get(case_id)
         if case is None:
             raise _Refuse(StopReason.DENIED, "unknown case")
-        if self._cases.status(case_id) is CaseStatus.ESCALATED:
+        status = self._cases.status(case_id)
+        if status is CaseStatus.ESCALATED:
             raise _Refuse(StopReason.ESCALATED, "case is escalated")
         if not self._registry.is_locked(case_id):
             raise _Refuse(StopReason.DENIED, "plan not locked")
+        if status not in _SUBMIT_FROM:
+            raise _Refuse(StopReason.DENIED,
+                          f"case status {status.value if status else None} does not allow "
+                          f"a proposal")
 
         # Step 2: policy unchanged; a real action.
         if not self._guard.unchanged():
@@ -222,11 +235,14 @@ class Executor:
             raise _Refuse(StopReason.APPROVAL_REJECTED, "approval was rejected")
         if prior == "EXPIRED":
             raise _Refuse(StopReason.APPROVAL_EXPIRED, "approval expired")
+        if prior == "CANCELLED":
+            raise _Refuse(StopReason.APPROVAL_MISMATCH, "approval was cancelled")
         if prior is not None:  # CONSUMED with no idempotency record: never re-request
             raise _Refuse(StopReason.APPROVAL_MISMATCH, "approval already used")
         pending = PendingAction(case_id=case_id, action=p.action, target=t,
                                 evidence_hashes=evidence_hashes, payload_hash=payload_hash,
-                                action_hash=action_hash, idem_key=key, state_at_request=state)
+                                action_hash=action_hash, idem_key=key, state_at_request=state,
+                                policy_hash=self._lp.policy_hash)
         self._cases.save_artifact(case_id, "pending_action", pending.model_dump(mode="json"))
         self._log.append(EventType.PROPOSAL, ACTOR, pending.model_dump(mode="json"),
                          self._lp.policy_hash)
@@ -245,13 +261,22 @@ class Executor:
 
     def _execute(self, pa: PendingAction) -> ExecResult:
         case_id = pa.case_id
-        # Case state (FR-90), as in submit; the policy file must be unchanged.
+        # Case state (FR-90): an allow-list, not a deny-list. The policy must be the one the
+        # action was requested under, and the policy file unchanged since load.
         if self._cases.get(case_id) is None:
             raise _Refuse(StopReason.DENIED, "unknown case")
-        if self._cases.status(case_id) is CaseStatus.ESCALATED:
+        status = self._cases.status(case_id)
+        if status is CaseStatus.ESCALATED:
             raise _Refuse(StopReason.ESCALATED, "case is escalated")
         if not self._guard.unchanged():
             raise _Refuse(StopReason.POLICY_TAMPERED, "policy file changed since load")
+        if pa.policy_hash != self._lp.policy_hash:
+            raise _Refuse(StopReason.POLICY_TAMPERED,
+                          "policy changed since the approval was requested")
+        if status is not CaseStatus.AWAITING_APPROVAL and status is not CaseStatus.COMPLETE:
+            raise _Refuse(StopReason.DENIED,
+                          f"case status {status.value if status else None} is not "
+                          f"AWAITING_APPROVAL")
 
         # Idempotency first (FR-79): an existing record is a duplicate, a conflict, or an
         # in-flight write to reconcile; it is never fingerprint-checked.
@@ -259,6 +284,14 @@ class Executor:
                                       lambda: pa)
         if existing is not None:
             return existing
+        if status is not CaseStatus.AWAITING_APPROVAL:
+            raise _Refuse(StopReason.DENIED,
+                          f"case status {status.value} is not AWAITING_APPROVAL")
+        # An alarm the gateway logged for the case's workers stops the write even if the
+        # case status could not be set to ESCALATED (double fault, rule 7.2.6).
+        alarm = audit_alarm(self._log, case_id)
+        if alarm is not None:
+            raise _Refuse(alarm, "case has a logged gateway alarm; human review required")
 
         # The state the approval was bound to must still hold (FR-78).
         state = self._read_state(case_id, pa.target)
@@ -505,7 +538,7 @@ class Executor:
         return PendingAction(case_id=case_id, action=action, target=t,
                              evidence_hashes=evidence_hashes, payload_hash=payload_hash,
                              action_hash=action_hash_of(payload_hash, "UNKNOWN"), idem_key=key,
-                             state_at_request="UNKNOWN")
+                             state_at_request="UNKNOWN", policy_hash=self._lp.policy_hash)
 
     def _log_denial(self, case_id: str, action: Any, reason: StopReason, detail: str) -> None:
         act = action.value if isinstance(action, ActionType) else str(action)
