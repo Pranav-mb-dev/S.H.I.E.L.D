@@ -11,6 +11,12 @@ Configuration (read by `make_live_provider`):
 * ``GEMINI_API_KEY`` is the key. It is passed to the SDK client and never stored on the
   provider, logged, or put in an exception message (provider error text is scrubbed).
 
+Optional debug trace: ``SHIELD_LLM_TRACE`` is a file path. When set, every live reply is
+appended to it as one JSON line (model, schema title, finish reason, token counts, the raw
+reply text, whether it parsed, the restored data, and the last request message, which
+carries any repair reason). Off by default; never part of the audit log; a trace write
+failure is logged and ignored. The trace holds case data, so keep it with the home.
+
 Each may come from the real environment or from a gitignored ``.env`` file in the
 repository root or the current directory (`read_dotenv`, a tiny parser, no dependency).
 A non-empty real environment variable wins over any ``.env`` value.
@@ -81,6 +87,8 @@ _DELAY_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s*$")
 THINKING_BUDGET = 256
 THINKING_LEVEL = "low"
 NO_DOTENV_VAR = "SHIELD_NO_DOTENV"
+TRACE_VAR = "SHIELD_LLM_TRACE"
+TRACE_MSG_CHARS = 4000
 _TRANSIENT_CODES = frozenset({500, 502, 503, 504})
 _NETWORK_CLASS_NAMES = frozenset({"TransportError", "TimeoutException", "NetworkError"})
 _DROP = frozenset({"additionalProperties", "title", "$schema", "default", "const",
@@ -168,7 +176,8 @@ def make_live_provider(environ: Mapping[str, str] | None = None) -> "GeminiProvi
     if not key:
         raise RuntimeError(f"set {KEY_VAR} (in the environment or a gitignored .env file) "
                            f"for live mode")
-    return GeminiProvider(model, key)
+    trace = env.get(TRACE_VAR, "").strip()
+    return GeminiProvider(model, key, trace_path=Path(trace) if trace else None)
 
 
 # --- schema conversion -----------------------------------------------------------------------
@@ -428,7 +437,7 @@ class GeminiProvider:
     def __init__(self, model: str, api_key: str, *, client: Any = None,
                  sleep: Callable[[float], None] = time.sleep, max_retries: int = MAX_RETRIES,
                  timeout_s: float = 60, rng: Callable[[], float] = random.random,
-                 max_wait_s: float = MAX_WAIT_S):
+                 max_wait_s: float = MAX_WAIT_S, trace_path: Path | None = None):
         if not model:
             raise RuntimeError(f"set {MODEL_VAR}")
         if not api_key:
@@ -441,6 +450,7 @@ class GeminiProvider:
         self._max_wait_s = max(0.0, float(max_wait_s))
         self.timeout_s = timeout_s
         self.last_usage_estimated = False
+        self.trace_path = Path(trace_path) if trace_path is not None else None
         self._client = client if client is not None else self._make_client(api_key, timeout_s)
 
     def __repr__(self) -> str:
@@ -577,7 +587,40 @@ class GeminiProvider:
         out = (math.ceil(len(text) / 4) if cand is None else cand) + thoughts
         if self.last_usage_estimated:
             log.info("Gemini response had no usage metadata; token counts estimated")
+        if self.trace_path is not None:
+            self._trace(messages, schema, max_tokens, resp, text, isinstance(parsed, dict),
+                        data, inp, cand, thoughts)
         return LLMResult(data=data, input_tokens=inp, output_tokens=out)
+
+    def _trace(self, messages: list[dict], schema: dict, max_tokens: int, resp: Any,
+               text: str, parsed: bool, data: Any, inp: int, cand: int | None,
+               thoughts: int) -> None:
+        """Append one JSON line describing this reply (``SHIELD_LLM_TRACE``). Never raises."""
+        try:
+            finish = None
+            cands = getattr(resp, "candidates", None)
+            if isinstance(cands, (list, tuple)) and cands:
+                fr = getattr(cands[0], "finish_reason", None)
+                finish = None if fr is None else str(getattr(fr, "name", fr))
+            last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+            content = last.get("content")
+            content = content if isinstance(content, str) else json.dumps(content, default=str)
+            rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   "model": self.model,
+                   "schema": schema.get("title") if isinstance(schema, dict) else None,
+                   "max_tokens": int(max_tokens), "n_messages": len(messages),
+                   "finish_reason": finish,
+                   "tokens": {"input": inp, "output": cand, "thoughts": thoughts},
+                   "parsed": parsed, "raw_text": text,
+                   "data": data if parsed else None,
+                   "last_request": {"role": last.get("role"),
+                                    "content": content[:TRACE_MSG_CHARS]}}
+            line = self._redact(json.dumps(rec, default=str, ensure_ascii=False))
+            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.trace_path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception as e:  # a debug aid must never break a run
+            log.warning("could not write the LLM trace: %s", type(e).__name__)
 
 
 def _count(v: Any) -> int | None:
