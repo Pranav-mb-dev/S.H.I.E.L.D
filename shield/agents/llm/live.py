@@ -311,7 +311,20 @@ def _union(variants: Any) -> tuple[dict, Restore]:
         by_const[_const(v["properties"][disc])] = (set(v["properties"]), restores)
     props: dict[str, Any] = {disc: {"type": "string", "enum": list(by_const)}}
     props.update({k: _conv(sub)[0] for k, sub in merged.items()})
-    g = {"type": "object", "properties": props, "required": [disc]}
+    # Gemini cannot express "required only for this variant", so say it in text.
+    req_by = {c: [k for k in v.get("required", []) if k != disc]
+              for c, v in ((_const(v["properties"][disc]), v) for v in non_null)}
+    for name in merged:
+        users = [c for c, req in req_by.items() if name in req]
+        if users:
+            note = (f"Required when {disc} is {' or '.join(repr(c) for c in users)}; "
+                    f"omit otherwise.")
+            old = props[name].get("description")
+            props[name] = {**props[name], "description": f"{old} {note}" if old else note}
+    rule = "; ".join(f"{disc}={c!r} needs exactly: {', '.join(req) or '(nothing else)'}"
+                     for c, req in req_by.items())
+    g = {"type": "object", "properties": props, "required": [disc],
+         "description": f"Set only the fields for the chosen {disc}: {rule}."}
 
     def restore_flat(v: Any) -> Any:
         if not isinstance(v, dict):

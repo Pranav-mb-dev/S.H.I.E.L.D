@@ -53,7 +53,7 @@ _PACK_SCHEMA: dict = {
         "assumptions": {"type": "array", "items": {
             "type": "string", "enum": [a.value for a in Assumption]}},
         "status": {"type": "string", "enum": ["COMPLETE", "PARTIAL", "FAILED"]},
-        "stop_reason": {"type": "string"},
+        "stop_reason": {"type": "string", "enum": [r.value for r in StopReason]},
     },
 }
 
@@ -82,6 +82,30 @@ def _parse_turn(data: Any) -> tuple[str, Any, Any] | None:
     if action == "finish" and set(data) == {"action", "pack"} and isinstance(data["pack"], dict):
         return "finish", data["pack"], None
     return None
+
+
+_TURN_KEYS = {"call_tool": ("action", "tool", "args"), "finish": ("action", "pack")}
+
+
+def _turn_problem(data: Any) -> str:
+    """Why `data` is off-schema, for the repair message. Names only our own field names
+    and types, never a value or key the model sent (FR-53)."""
+    if not isinstance(data, dict):
+        return "turn must be a JSON object with an action"
+    action = data.get("action")
+    if action not in _TURN_KEYS:
+        return "action must be 'call_tool' or 'finish'"
+    want = _TURN_KEYS[action]
+    missing = [k for k in want if k not in data]
+    if missing:
+        return f"{action} requires: {', '.join(want)}; missing: {', '.join(missing)}"
+    if set(data) != set(want):
+        return f"{action} allows only the keys: {', '.join(want)}"
+    if action == "call_tool":
+        if not isinstance(data["tool"], str):
+            return "call_tool: tool must be a tool name (string)"
+        return "call_tool: args must be a JSON object"
+    return "finish: pack must be a JSON object"
 
 
 def _echo(data: Any) -> str:
@@ -136,7 +160,7 @@ def run_worker(order: WorkOrder, client: GatewayClient, llm: LLMProvider,
                 return failed_pack(order, tuple(tool_log), StopReason.MALFORMED_OUTPUT)
             repairs_left -= 1
             messages.append({"role": "user",
-                             "content": repair_message("turn does not match WorkerTurn")})
+                             "content": repair_message(f"turn does not match WorkerTurn: {_turn_problem(data)}")})
             continue
 
         kind, a, b = turn
