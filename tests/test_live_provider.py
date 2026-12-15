@@ -17,7 +17,7 @@ from shield.agents.llm.live import (
     read_dotenv,
     to_gemini_schema,
 )
-from shield.agents.supervisor import PLAN_SCHEMA, PROPOSAL_SCHEMA
+from shield.agents.supervisor import PLAN_SCHEMA, proposal_schema
 from shield.agents.worker import WORKER_TURN_SCHEMA, _parse_turn
 from shield.policy.loader import load_policy
 
@@ -109,7 +109,7 @@ def _keywords(s, acc=None):
     return acc
 
 
-@pytest.mark.parametrize("schema", [WORKER_TURN_SCHEMA, PLAN_SCHEMA, PROPOSAL_SCHEMA],
+@pytest.mark.parametrize("schema", [WORKER_TURN_SCHEMA, PLAN_SCHEMA, proposal_schema(["T0"])],
                          ids=lambda s: s["title"])
 def test_converted_schemas_use_only_the_supported_subset(schema):
     g, _ = to_gemini_schema(schema)
@@ -158,12 +158,12 @@ def test_restore_keeps_off_schema_turns_off_schema():
     assert restore("plain text") == "plain text"
 
 
-def test_proposal_target_null_or_object():
-    g, restore = to_gemini_schema(PROPOSAL_SCHEMA)
-    t = g["properties"]["target"]
-    assert t["type"] == ["object", "null"] and "raw_hash" in t["properties"]
-    assert g["properties"]["target"]["properties"]["value"]["type"] == ["string", "null"]
-    d = {"action": "NONE", "target": None, "supporting_claim_ids": [], "summary": "s",
+def test_proposal_target_ref_is_a_closed_required_enum():
+    g, restore = to_gemini_schema(proposal_schema(["T0", "T1"]))
+    t = g["properties"]["target_ref"]
+    assert t["type"] == "string" and t["enum"] == ["T0", "T1", "NONE"] and t["description"]
+    assert "target_ref" in g["required"] and "target" not in g["properties"]
+    d = {"action": "NONE", "target_ref": "NONE", "supporting_claim_ids": [], "summary": "s",
          "additional_roles": []}
     assert restore(d) == d
 

@@ -185,6 +185,9 @@ class EvidencePack(_Frozen):
     stop_detail: str | None = None
 
 
+NO_TARGET_REF = "NONE"  # a supervisor proposal's `target_ref` when it names no target
+
+
 class Proposal(_Frozen):
     case_id: str
     action: ActionType

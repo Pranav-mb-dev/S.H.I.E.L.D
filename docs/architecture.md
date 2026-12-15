@@ -52,7 +52,7 @@ anything an agent wrote.
 
 | Zone | Modules | Role |
 |---|---|---|
-| Trusted core | `shield/core/*` | `canonical` (one hashing function), `models` (frozen Pydantic models), `audit_log`, `blobs`, `db`, `trust` (labels), `budget`, `orders` (templates, plan validation, registry and lock), `cases`, `gateway`, `packs` (pack validation), `compare` (disagreement report), `threshold`, `idempotency`, `approval`, `proposals`, `executor`, `outcome`, `report` |
+| Trusted core | `shield/core/*` | `canonical` (one hashing function), `models` (frozen Pydantic models), `audit_log`, `blobs`, `db`, `trust` (labels), `budget`, `orders` (templates, plan validation, registry and lock), `cases`, `gateway`, `packs` (pack validation), `compare` (disagreement report), `threshold`, `idempotency`, `approval`, `targets` (code-built target candidates), `proposals`, `executor`, `outcome`, `report` |
 | Trusted core | `shield/policy/*` | `policy.yaml` (tools, tiers, callers, argument specs, field trust maps, roles and budgets, actions, threshold) and `loader.py` (strict validation, `PolicyGuard` tamper check) |
 | Trusted core | `shield/tools/*` | `bank.py` (mock bank over `bank.db`), `schemas.py` (tool output schemas), `faults.py` (fault injection for tests and scenarios) |
 | Untrusted zone | `shield/agents/*` | `supervisor.py`, `worker.py` (the worker loop), `prompts.py`, `llm/` (provider interface, metering, stub). Imports nothing from `shield.tools`. |
@@ -104,7 +104,10 @@ unexpected error ends the case ESCALATED. Every refusal is logged as a `DENIAL`.
 1. Refuse if the case is unknown, ESCALATED, or its plan is not locked.
 2. Refuse if the policy file changed (`POLICY_TAMPERED`) or the action is not freeze or
    unfreeze.
-3. **Target rule.** The target's raw hash must be a logged `TOOL_RESULT` of this case from the
+3. **Target rule.** (The proposal carries only a `target_ref`; `shield.core.targets` builds the
+   candidates from TRUSTED account fields of the case's logged results and `proposals`
+   resolves the ref to that stored record. An unknown ref gives no target. The executor
+   trusts none of this and checks again.) The target's raw hash must be a logged `TOOL_RESULT` of this case from the
    named tool; the stored value at the named field must equal the target; the field must be
    TRUSTED by policy; and the target must equal the case subject. Otherwise
    `UNTRUSTED_TARGET`.

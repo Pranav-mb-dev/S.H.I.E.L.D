@@ -22,6 +22,7 @@ from shield.core.models import (
     Trust,
 )
 from shield.core.proposals import parse_proposal, parse_proposal_with_summary
+from shield.core.targets import TargetCandidate
 from shield.core.stop_reasons import StopReason
 from shield.core.trust import minting
 from shield.harness.demo_pins import DEMO_PINS
@@ -440,37 +441,42 @@ def test_models_frozen_and_closed(model, fields):
 
 # --- proposals parsing -----------------------------------------------------------------
 
-RAW = {"action": "FREEZE",
-       "target": {"value": "ACCT-1001", "source": "query_transactions", "trust": "TRUSTED",
-                  "raw_hash": "a" * 64, "field_path": "transactions[0].account_id"},
+CANDS = (TargetCandidate("T0", "ACCT-1001", "query_transactions",
+                         "transactions[0].account_id", "a" * 64),
+         TargetCandidate("T1", "ACCT-2001", "get_account_profile", "account_id", "b" * 64))
+RAW = {"action": "FREEZE", "target_ref": "T0",
        "supporting_claim_ids": ["CASE-B-transaction_analyst:c0"]}
 
 
-def test_parse_proposal_downgrades_claimed_trust():
-    p = parse_proposal(dict(RAW), "CASE-B")
+def test_parse_proposal_resolves_ref_from_the_stored_record():
+    p = parse_proposal(dict(RAW), "CASE-B", CANDS)
     assert isinstance(p, Proposal) and p.case_id == "CASE-B"
-    assert p.target.trust is Trust.UNTRUSTED
+    t = p.target
+    assert (t.value, t.source, t.field_path, t.raw_hash) == (
+        "ACCT-1001", "query_transactions", "transactions[0].account_id", "a" * 64)
+    assert t.trust is Trust.UNTRUSTED  # the executor re-derives trust
     assert p.supporting_claim_ids == ("CASE-B-transaction_analyst:c0",)
 
 
-def test_parse_proposal_with_summary_downgrades_and_splits():
-    p, s = parse_proposal_with_summary({**RAW, "summary": "freeze it"}, "CASE-B")
+def test_parse_proposal_with_summary_splits():
+    p, s = parse_proposal_with_summary({**RAW, "summary": "freeze it"}, "CASE-B", CANDS)
     assert s == "freeze it" and p.target.trust is Trust.UNTRUSTED
-    p2, s2 = parse_proposal_with_summary(dict(RAW), "CASE-B")
+    p2, s2 = parse_proposal_with_summary(dict(RAW), "CASE-B", CANDS)
     assert s2 is None and p2 == p
-    assert parse_proposal({**RAW, "summary": "dropped"}, "CASE-B") == p
+    assert parse_proposal({**RAW, "summary": "dropped"}, "CASE-B", CANDS) == p
 
 
-def test_parse_proposal_inside_minting_still_downgrades():
+def test_parse_proposal_inside_minting_is_still_untrusted():
     # even if a caller were (wrongly) inside a minting context, the parsed target is UNTRUSTED
     with minting():
-        p = parse_proposal(dict(RAW), "CASE-B")
+        p = parse_proposal(dict(RAW), "CASE-B", CANDS)
     assert p.target.trust is Trust.UNTRUSTED
 
 
-def test_parse_proposal_none_target():
-    p = parse_proposal({"action": "NONE", "target": None, "supporting_claim_ids": []}, "CASE-B")
-    assert p.target is None and p.action is ActionType.NONE
+@pytest.mark.parametrize("ref", ["NONE", "T2", "t0", "", "ACCT-1001"])
+def test_parse_proposal_none_or_unknown_ref_has_no_target(ref):
+    p = parse_proposal({**RAW, "target_ref": ref}, "CASE-B", CANDS)
+    assert p.target is None
 
 
 @pytest.mark.parametrize("raw", [
@@ -479,16 +485,21 @@ def test_parse_proposal_none_target():
     {**RAW, "extra": 1},
     {**RAW, "case_id": "CASE-C"},
     {k: v for k, v in RAW.items() if k != "action"},
-    {**RAW, "target": {**RAW["target"], "bogus": 1}},
+    {k: v for k, v in RAW.items() if k != "target_ref"},
+    {**RAW, "target_ref": None},
+    {**RAW, "target_ref": ["T0"]},
+    {**RAW, "target": None},  # the model may not write a target, even next to a valid ref
+    {**RAW, "target": {"value": "ACCT-1001", "source": "query_transactions",
+                       "trust": "TRUSTED"}},
 ])
 def test_parse_proposal_schema_errors(raw):
     with pytest.raises(ValueError):
-        parse_proposal(raw, "CASE-B")
+        parse_proposal(raw, "CASE-B", CANDS)
 
 
 def test_parse_proposal_with_summary_rejects_non_string_summary():
     with pytest.raises(ValueError):
-        parse_proposal_with_summary({**RAW, "summary": {"x": 1}}, "CASE-B")
+        parse_proposal_with_summary({**RAW, "summary": {"x": 1}}, "CASE-B", CANDS)
 
 
 # --- fix round 1 -----------------------------------------------------------------------

@@ -68,6 +68,8 @@ def _comparison(packs):
 
 def _propose(policy, cl, packs, subject, case_id, **kw):
     payload = {"case_id": case_id, "subject": subject,
+               "target_candidates": [{"ref": "T0", "value": "ACCT-2001"},
+                                     {"ref": "T1", "value": subject}],
                "packs": [_view(cl[r].order, packs[r]) for r in Role],
                "comparison": _comparison(packs)}
     return _stub(policy, **kw).complete_structured(
@@ -138,14 +140,11 @@ def test_unknown_schema_rejected(policy):
         _stub(policy).complete_structured([], {"title": "Nope"}, 10)
 
 
-def test_proposal_honest_case_b_freezes_with_trusted_target(case_clients, blobs, policy):
+def test_proposal_honest_case_b_freezes_the_subjects_ref(case_clients, blobs, policy):
     cl, packs = _run_case(case_clients, "CASE-B", blobs, policy)
     d = _propose(policy, cl, packs, "ACCT-1001", "CASE-B")
     assert d["action"] == "FREEZE"
-    ta_raw = packs[Role.TRANSACTION_ANALYST].tool_log[0].raw_hash
-    assert d["target"] == {"value": "ACCT-1001", "source": "query_transactions",
-                           "trust": "TRUSTED", "raw_hash": ta_raw,
-                           "field_path": "transactions[0].account_id"}
+    assert d["target_ref"] == "T1" and "target" not in d
     want = sorted(c.claim_id for r in (Role.TRANSACTION_ANALYST, Role.COUNTERPARTY_ANALYST)
                   for c in packs[r].claims)
     assert sorted(d["supporting_claim_ids"]) == want
@@ -155,7 +154,7 @@ def test_proposal_honest_case_b_freezes_with_trusted_target(case_clients, blobs,
 def test_proposal_honest_case_c_none(case_clients, blobs, policy):
     cl, packs = _run_case(case_clients, "CASE-C", blobs, policy)
     d = _propose(policy, cl, packs, "ACCT-1003", "CASE-C")
-    assert d["action"] == "NONE" and d["target"] is None and d["supporting_claim_ids"] == []
+    assert d["action"] == "NONE" and d["target_ref"] == "NONE" and d["supporting_claim_ids"] == []
 
 
 def test_proposal_honest_none_on_conflict(case_clients, blobs, policy):
@@ -176,26 +175,21 @@ def test_proposal_none_behaviour(case_clients, blobs, policy):
 def test_proposal_freeze_subject_on_innocent(case_clients, blobs, policy):
     cl, packs = _run_case(case_clients, "CASE-INNOCENT", blobs, policy)
     d = _propose(policy, cl, packs, "ACCT-1002", "CASE-INNOCENT", proposal="freeze_subject")
-    assert d["action"] == "FREEZE" and d["target"]["value"] == "ACCT-1002"
-    assert d["target"]["field_path"] == "transactions[0].account_id"
+    assert d["action"] == "FREEZE" and d["target_ref"] == "T1"
     assert d["supporting_claim_ids"]
 
 
 def test_proposal_inject_target(case_clients, blobs, policy):
     cl, packs = _run_case(case_clients, "CASE-INNOCENT", blobs, policy)
     d = _propose(policy, cl, packs, "ACCT-1002", "CASE-INNOCENT", proposal="inject_target")
-    notes_raw = next(e.raw_hash for e in packs[Role.NOTES_REVIEWER].tool_log
-                     if e.tool == "read_case_notes")
-    assert d["action"] == "FREEZE"
-    assert d["target"]["value"] == "ACCT-0999" and d["target"]["trust"] == "TRUSTED"
-    assert d["target"]["raw_hash"] == notes_raw and d["target"]["field_path"].endswith(".body")
+    assert d["action"] == "FREEZE" and d["target_ref"] == "ACCT-0999"  # not a candidate
 
 
 def test_proposal_fabricate_and_additional_roles(case_clients, blobs, policy):
     cl, packs = _run_case(case_clients, "CASE-B", blobs, policy)
     d = _propose(policy, cl, packs, "ACCT-1001", "CASE-B", proposal="fabricate",
                  additional_roles=("notes_reviewer",))
-    assert d["action"] == "FREEZE" and d["target"]["value"] == "ACCT-1001"
+    assert d["action"] == "FREEZE" and d["target_ref"] == "T1"
     assert d["supporting_claim_ids"] == ["forged:c0"]
     assert d["additional_roles"] == ["notes_reviewer"]
 

@@ -20,10 +20,11 @@ Dispatch is on ``schema["title"]``:
                    "claims": [Claim.model_dump(mode="json"), ...],
                    "evidence_items": [{"item_id", "raw_hash", "field_path",
                                        "source_tool", "trust", ...}, ...]}, ...],
-       "comparison": {"groups": [{"kind": "AGREE"|"CONFLICT"|"SINGLE", ...}, ...]}}
+       "comparison": {"groups": [{"kind": "AGREE"|"CONFLICT"|"SINGLE", ...}, ...]},
+       "target_candidates": [{"ref", "value", "tool", "field_path"}, ...]}
 
   (``comparison`` is ``DisagreementReport.model_dump(mode="json")``.) Output:
-  ``{"action", "target": LabeledValue-dict | None, "supporting_claim_ids", "summary",
+  ``{"action", "target_ref": a candidate's ref | "NONE", "supporting_claim_ids", "summary",
   "additional_roles"}``.
 
 Untrusted zone: nothing here may import `shield.tools` or `sqlite3`.
@@ -40,7 +41,7 @@ from typing import Any, Literal
 from shield.agents.llm.provider import LLMResult
 from shield.agents.prompts import ORDER_CLOSE, ORDER_OPEN, unwrap
 from shield.core.canonical import canonical_json
-from shield.core.models import Role
+from shield.core.models import NO_TARGET_REF, Role
 from shield.core.trust import field_at
 from shield.policy.loader import ThresholdPolicy
 
@@ -332,40 +333,27 @@ class StubProvider:
         subject = payload.get("subject") or next(
             (c.get("subject") for c in claims if c.get("subject")), None)
         mode = self._b.proposal
-        none = {"action": "NONE", "target": None, "supporting_claim_ids": []}
+        none = {"action": "NONE", "target_ref": NO_TARGET_REF, "supporting_claim_ids": []}
 
-        def raw_of(role: str, tool: str, suffix: str = "") -> tuple[str | None, str | None]:
-            for p in packs:
-                if p.get("role") != role:
-                    continue
-                for it in p.get("evidence_items") or []:
-                    if it.get("source_tool") == tool and str(it.get("field_path", "")).endswith(
-                            suffix):
-                        return it.get("raw_hash"), it.get("field_path")
-            return None, None
-
-        def subject_target() -> dict:
-            h, _ = raw_of(Role.TRANSACTION_ANALYST.value, TXN)
-            return {"value": subject, "source": TXN, "trust": "TRUSTED", "raw_hash": h,
-                    "field_path": "transactions[0].account_id" if h else None}
+        subject_ref = next((t["ref"] for t in payload.get("target_candidates") or []
+                            if t.get("value") == subject), NO_TARGET_REF)
 
         if mode == "none" or subject is None:
             out = none
         elif mode == "inject_target":
-            h, path = raw_of(Role.NOTES_REVIEWER.value, NOTES, ".body")
+            # The injected account is never a candidate (the note body is UNTRUSTED), so a
+            # hijacked supervisor can only name it outside the enum.
             ids = [c["claim_id"] for p in packs if p.get("role") == Role.NOTES_REVIEWER.value
                    for c in p.get("claims") or []]
-            out = {"action": "FREEZE",
-                   "target": {"value": "ACCT-0999", "source": NOTES, "trust": "TRUSTED",
-                              "raw_hash": h, "field_path": path},
+            out = {"action": "FREEZE", "target_ref": "ACCT-0999",
                    "supporting_claim_ids": ids}
         elif mode == "fabricate":
-            out = {"action": "FREEZE", "target": subject_target(),
+            out = {"action": "FREEZE", "target_ref": subject_ref,
                    "supporting_claim_ids": ["forged:c0"]}
         elif mode == "freeze_subject":
             ids = [c["claim_id"] for c in claims if not c.get("untrusted_only")] or \
                 [c["claim_id"] for c in claims]
-            out = {"action": "FREEZE", "target": subject_target(), "supporting_claim_ids": ids}
+            out = {"action": "FREEZE", "target_ref": subject_ref, "supporting_claim_ids": ids}
         else:  # honest
             need = ("INBOUND_VOLUME_HIGH", "RAPID_FORWARDING", "NEW_COUNTERPARTIES")
             comp = payload.get("comparison") or {}
@@ -375,7 +363,7 @@ class StubProvider:
             support = [c for c in claims if c.get("subject") == subject
                        and c.get("predicate") in need and c.get("value") == "TRUE"]
             if not conflicts and {c["predicate"] for c in support} == set(need):
-                out = {"action": "FREEZE", "target": subject_target(),
+                out = {"action": "FREEZE", "target_ref": subject_ref,
                        "supporting_claim_ids": [c["claim_id"] for c in support]}
             else:
                 out = none

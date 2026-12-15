@@ -40,6 +40,7 @@ from shield.core.packs import failed_pack, finalize_status, validate_pack, verif
 from shield.core.proposals import parse_proposal_with_summary
 from shield.core.report import build_report
 from shield.core.stop_reasons import StopReason
+from shield.core.targets import target_candidates
 from shield.runtime import Runtime
 
 SUPERVISOR = "supervisor"
@@ -208,12 +209,14 @@ def _investigate(rt: Runtime, case: CaseRecord, case_fields: dict) -> tuple[Case
     exec_result: ExecResult | None = None
     if not report.conflicts:
         roles = {o.order_id: o.worker_role for o in orders}
+        # Code builds the target's provenance; the supervisor only picks a ref.
+        candidates = target_candidates(rt.log, rt.blobs, case_id, rt.lp.policy)
         raw = draft_proposal(_packs_view(packs, roles), comparison, supervisor,
-                             case_id=case_id, subject=case.subject_account)
+                             targets=[c.view() for c in candidates], case_id=case_id, subject=case.subject_account)
         body = dict(raw)
         _extra_roles(rt, case, plan, body.pop("additional_roles", None))
         try:
-            proposal, summary = parse_proposal_with_summary(body, case_id)
+            proposal, summary = parse_proposal_with_summary(body, case_id, candidates)
         except ValueError as e:
             rt.log.append(EventType.DENIAL, SUPERVISOR,
                           {"case_id": case_id, "stop_reason": StopReason.MALFORMED_OUTPUT.value,
@@ -225,6 +228,7 @@ def _investigate(rt: Runtime, case: CaseRecord, case_fields: dict) -> tuple[Case
         rt.cases.save_artifact(case_id, "proposal", proposal.model_dump(mode="json"))
         rt.log.append(EventType.PROPOSAL, SUPERVISOR,
                       {"case_id": case_id, "proposal": proposal.model_dump(mode="json"),
+                       "target_ref": str(body.get("target_ref"))[:64],
                        "summary_ref": summary_ref}, ph)
         degraded = any(p.status is not PackStatus.COMPLETE for p in packs)
         if proposal.action is not ActionType.NONE and not degraded:
