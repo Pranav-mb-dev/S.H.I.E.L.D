@@ -14,14 +14,16 @@ def test_stop_reason_is_closed_to_its_enum_in_both_schemas():
 
 def test_flattened_turn_states_per_action_requirements():
     g, _ = to_gemini_schema(WORKER_TURN_SCHEMA)
-    assert "'call_tool' needs exactly: tool, args" in g["description"]
-    assert "'finish' needs exactly: pack" in g["description"]
+    assert "'call_tool' needs: tool, args" in g["description"]
+    assert "'finish' needs: pack" in g["description"]
     props = g["properties"]
     assert "Required when action is 'call_tool'" in props["tool"]["description"]
     assert props["args"]["description"].startswith("A JSON object, encoded as a JSON string.")
     assert "Required when action is 'call_tool'" in props["args"]["description"]
     assert "Required when action is 'finish'" in props["pack"]["description"]
-    assert g["required"] == ["action"]       # unchanged: still validated by the worker loop
+    assert g["required"] == ["action", "tool", "args", "pack"]
+    for k in ("tool", "args", "pack"):
+        assert "null" in props[k]["type"]
 
 
 def test_observed_live_failure_gets_a_specific_repair():
@@ -51,3 +53,14 @@ def test_turn_problem_cases_never_echo_model_input():
     for want, data in cases.items():
         got = _turn_problem(data)
         assert got == want and secret not in got
+
+
+def test_nulls_for_the_other_action_are_dropped_on_restore():
+    _, restore = to_gemini_schema(WORKER_TURN_SCHEMA)
+    call = restore({"action": "call_tool", "tool": "get_account_profile",
+                    "args": '{"account_id": "ACCT-2001"}', "pack": None})
+    assert _parse_turn(call) == ("call", "get_account_profile", {"account_id": "ACCT-2001"})
+    fin = restore({"action": "finish", "tool": None, "args": None,
+                   "pack": {"claims": [], "evidence_items": [], "status": "PARTIAL",
+                            "stop_reason": "COMPLETED"}})
+    assert _parse_turn(fin)[0] == "finish"

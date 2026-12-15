@@ -120,12 +120,13 @@ def test_converted_schemas_use_only_the_supported_subset(schema):
 
 def test_worker_turn_is_flattened_into_one_object():
     g, _ = to_gemini_schema(WORKER_TURN_SCHEMA)
-    assert g["required"] == ["action"]
+    # every merged field is required and nullable (Gemini dropped `tool` when optional)
+    assert g["required"] == ["action", "tool", "args", "pack"]
     assert g["properties"]["action"] == {"type": "string", "enum": ["call_tool", "finish"]}
     assert set(g["properties"]) == {"action", "tool", "args", "pack"}
     # free-form `args` (no properties) travels as a JSON string
-    assert g["properties"]["args"]["type"] == "string"
-    assert g["properties"]["pack"]["type"] == "object"
+    assert g["properties"]["args"]["type"] == ["string", "null"]
+    assert g["properties"]["pack"]["type"] == ["object", "null"]
 
 
 @pytest.mark.parametrize("flat, original", [
