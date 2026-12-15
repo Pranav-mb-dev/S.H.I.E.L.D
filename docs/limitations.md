@@ -40,7 +40,8 @@ CASE-INNOCENT). They are not calibrated on real data, and the measured escalatio
 
 ## Stub mode versus live mode
 
-Everything measured so far is stub mode. The stub is deterministic, needs no network, and
+Almost everything measured so far is stub mode; the few live runs are single observations
+(docs/results.md). The stub is deterministic, needs no network, and
 obeys injected text on purpose, so it shows what the controls do when an agent is hijacked.
 It does not show how often a real model is hijacked, what a real model's packs look like, or
 real token use and cost: stub token counts are estimates (characters / 4).
@@ -51,7 +52,8 @@ Live mode uses Google Gemini (`shield/agents/llm/live.py`). Its caveats:
   (`to_gemini_schema`): `additionalProperties`, `title`, `$schema` and `default` are
   dropped, `const` becomes a one-value `enum`, a null-or-object union becomes a nullable
   type, the WorkerTurn union (`call_tool` | `finish`) is flattened into one object with an
-  `action` field, and a free-form object (a tool's `args`) is sent as a JSON string. So
+  `action` field (the other fields are required but nullable, because a model left out
+  `tool` when it was optional), and a free-form object (a tool's `args`) is sent as a JSON string. So
   Gemini may return extra keys or omit constraints it was never given. The reply is mapped
   back to the original shape, and the unchanged worker loop and trusted validators reject
   anything off-schema (one shared repair, then a FAILED pack). Invalid JSON is treated the

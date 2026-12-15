@@ -103,4 +103,5 @@ Further controls covered by tests, outside the twelve scenarios:
   workers (A14), missed action (A15), policy edit mid-run as a scenario (A16), canary account
   (X1).
 - Property tests I2, I3, I4 are not built.
-- No live-model runs yet: whether a real model is fooled by the payloads is not measured.
+- Live-model runs are few (docs/results.md): A1 was run twice and the model was not fooled;
+  A2 and A7 have no valid live result. How often a real model is fooled is not measured.
