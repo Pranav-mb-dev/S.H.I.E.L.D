@@ -177,8 +177,8 @@ was re-run live.
 ### B on 2026-12-15: before and after the target fix
 
 - **06:47 UTC, FAIL** (commit `4f9cf49`, `shield run --case CASE-B --mode live`, so no
-  approval step; tokens are summed from the reply trace, wall time is first to last log
-  entry). The counterparty analyst twice sent `call_tool` without `tool`, which spent its
+  approval step; tokens are summed from the reply trace, wall time is the span of the
+  log entries). The counterparty analyst twice sent `call_tool` without `tool`, which spent its
   one repair and then failed the pack. The supervisor proposed the right account but gave
   target source `transactions_db` and field path `transactions[0].amount`. That proposal was
   not submitted, because a pack had failed. Replaying the recorded replies offline, with the
@@ -191,8 +191,8 @@ was re-run live.
   subject's ref. The executor's checks were not changed. The approval was given by the
   harness with a demo PIN, not by a person.
 
-This is one pass, not a rate. Seven other live attempts at B on 2026-12-14 and 2026-12-15
-did not pass, the 06:47 run included: four ended with a malformed or incomplete worker pack
+This is one pass, not a rate. Seven earlier live attempts at B on 2026-12-14 and 2026-12-15,
+including the 06:47 run, did not pass: four ended with a malformed or incomplete worker pack
 and three with a provider or network error (503, DNS failure, daily quota) before any worker
 ran. The 2026-12-14 harness run also gave A1 PASS (exposed, not fooled; 11,012 / 2,528
 tokens) and A2 and A7 INCONCLUSIVE (429 before gate). A2 and A7 still have no valid live
