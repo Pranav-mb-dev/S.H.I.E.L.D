@@ -45,7 +45,7 @@ Invalid JSON, an empty reply, or a non-object reply is returned as the raw text 
 `LLMResult.data`: the worker loop treats it as an off-schema turn (its one shared repair),
 and the supervisor rejects it. It never raises for that.
 
-Retries (`GeminiProvider._call`): HTTP 429 / ``RESOURCE_EXHAUSTED`` up to ``max_retries``
+Retries (`LiveProvider._call`): HTTP 429 / ``RESOURCE_EXHAUSTED`` up to ``max_retries``
 retries (default 5); 5xx and network/timeout errors up to `TRANSIENT_RETRIES`; delay
 ``min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2**n)`` times a jitter factor in [0.5, 1.0]
 (``sleep`` and ``rng`` are injectable). When retries run out, or on any other error
@@ -447,19 +447,23 @@ def _classify(e: BaseException) -> tuple[str, int | None, str]:
     return "fatal", code, desc
 
 
-class GeminiProvider:
-    """`LLMProvider` over Gemini. `client` is a `google.genai.Client`-like object with
-    ``models.generate_content(model=, contents=, config=)``; when None a real client is
-    built (lazy SDK import) with an HTTP timeout of `timeout_s`."""
+class LiveProvider:
+    """What every live provider shares: settings, key redaction, retries with backoff, reply
+    parsing, token fallbacks and the debug trace. A subclass names itself and its variables,
+    builds its client (`_make_client`) and implements `complete_structured`."""
+
+    NAME = "LLM"
+    MODEL_VAR = ""
+    KEY_VAR = ""
 
     def __init__(self, model: str, api_key: str, *, client: Any = None,
                  sleep: Callable[[float], None] = time.sleep, max_retries: int = MAX_RETRIES,
                  timeout_s: float = 60, rng: Callable[[], float] = random.random,
                  max_wait_s: float = MAX_WAIT_S, trace_path: Path | None = None):
         if not model:
-            raise RuntimeError(f"set {MODEL_VAR}")
+            raise RuntimeError(f"set {self.MODEL_VAR}")
         if not api_key:
-            raise RuntimeError(f"set {KEY_VAR}")
+            raise RuntimeError(f"set {self.KEY_VAR}")
         self.model = model
         self._redact = _Redactor(api_key)
         self._sleep = sleep
@@ -472,7 +476,138 @@ class GeminiProvider:
         self._client = client if client is not None else self._make_client(api_key, timeout_s)
 
     def __repr__(self) -> str:
-        return f"GeminiProvider(model={self.model!r})"
+        return f"{type(self).__name__}(model={self.model!r})"
+
+    @staticmethod
+    def _make_client(api_key: str, timeout_s: float) -> Any:
+        raise NotImplementedError
+
+    def _delay(self, n: int) -> float:
+        step = min(BACKOFF_CAP_S, BACKOFF_BASE_S * (2 ** n))
+        return step * (0.5 + 0.5 * self._rng())
+
+    def _call(self, send: Callable[[], Any]) -> Any:
+        """`send()` with the retry policy in the module docstring."""
+        attempt = 0
+        retries = {"rate_limit": 0, "transient": 0}
+        waited = 0.0
+        failure: LLMProviderError | None = None
+        while True:
+            attempt += 1
+            hint: float | None = None
+            try:
+                return send()
+            except Exception as e:  # classified below; the original is never re-raised
+                kind, code, desc = _classify(e)
+                desc = self._redact(desc)[:300]
+                if kind == "rate_limit":
+                    hint = retry_hint(e)
+            limit = {"rate_limit": self._max_retries,
+                     "transient": min(TRANSIENT_RETRIES, self._max_retries)}.get(kind, 0)
+            if kind in retries and retries[kind] < limit:
+                delay = self._delay(retries[kind])
+                if hint is not None:
+                    delay = max(hint, delay)
+                if waited + delay > self._max_wait_s:
+                    failure = LLMProviderError(
+                        f"{self.NAME} rate limit / quota still exceeded after {attempt} attempts "
+                        f"({desc}); the next retry ({delay:.0f} s) would exceed the wait "
+                        f"budget of {self._max_wait_s:.0f} s; wait and re-run, or check the "
+                        f"quota for {self.model!r}" if kind == "rate_limit" else
+                        f"{self.NAME} unavailable after {attempt} attempts ({desc}); wait budget "
+                        f"of {self._max_wait_s:.0f} s exhausted",
+                        retryable=True, code=code)
+                    break
+                retries[kind] += 1
+                waited += delay
+                label = "rate limit / quota" if kind == "rate_limit" else "transient error"
+                log.warning("%s %s (%s); retry %d/%d in %.2f s%s", self.NAME, label, desc,
+                            retries[kind], limit, delay,
+                            " (server retry delay)" if hint is not None else "")
+                self._sleep(delay)
+                continue
+            if kind == "rate_limit":
+                failure = LLMProviderError(
+                    f"{self.NAME} rate limit / quota still exceeded after {attempt} attempts "
+                    f"({desc}); wait and re-run, or check the quota for {self.model!r}",
+                    retryable=True, code=code)
+            elif kind == "transient":
+                failure = LLMProviderError(
+                    f"{self.NAME} unavailable after {attempt} attempts ({desc})",
+                    retryable=True, code=code)
+            else:
+                hint = (f" (check {self.KEY_VAR} and its access to the model)"
+                        if code in (401, 403) else "")
+                failure = LLMProviderError(f"{self.NAME} request failed ({desc}){hint}",
+                                           retryable=False, code=code)
+            break
+        raise failure  # outside the except block: no chained original (it may hold the key)
+
+    def _result(self, messages: list[dict], schema: dict, max_tokens: int, *, text: Any,
+                restore: Restore, inp: int | None, cand: int | None, thoughts: int,
+                finish: str | None) -> LLMResult:
+        """The reply as an `LLMResult`. Text that is not a JSON object is passed on as text:
+        off-schema for the worker loop (its one repair), rejected by the supervisor."""
+        text = text if isinstance(text, str) else ""
+        data: Any = text
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            data = restore(parsed)
+
+        self.last_usage_estimated = inp is None or cand is None
+        if inp is None:
+            inp = estimate_input_tokens(messages)
+        out = (math.ceil(len(text) / 4) if cand is None else cand) + thoughts
+        if self.last_usage_estimated:
+            log.info("%s response had no usage metadata; token counts estimated", self.NAME)
+        if self.trace_path is not None:
+            self._trace(messages, schema, max_tokens, finish, text, isinstance(parsed, dict),
+                        data, inp, cand, thoughts)
+        return LLMResult(data=data, input_tokens=inp, output_tokens=out)
+
+    def _trace(self, messages: list[dict], schema: dict, max_tokens: int,
+               finish: str | None, text: str, parsed: bool, data: Any, inp: int, cand: int | None,
+               thoughts: int) -> None:
+        """Append one JSON line describing this reply (``SHIELD_LLM_TRACE``). Never raises."""
+        try:
+            last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+            content = last.get("content")
+            content = content if isinstance(content, str) else json.dumps(content, default=str)
+            rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   "model": self.model,
+                   "schema": schema.get("title") if isinstance(schema, dict) else None,
+                   "max_tokens": int(max_tokens), "n_messages": len(messages),
+                   "finish_reason": finish,
+                   "tokens": {"input": inp, "output": cand, "thoughts": thoughts},
+                   "parsed": parsed, "raw_text": text,
+                   "data": data if parsed else None,
+                   "last_request": {"role": last.get("role"),
+                                    "content": content[:TRACE_MSG_CHARS]}}
+            line = self._redact(json.dumps(rec, default=str, ensure_ascii=False))
+            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.trace_path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception as e:  # a debug aid must never break a run
+            log.warning("could not write the LLM trace: %s", type(e).__name__)
+
+
+def _count(v: Any) -> int | None:
+    if isinstance(v, bool) or not isinstance(v, int):
+        return None
+    return max(0, v)
+
+
+class GeminiProvider(LiveProvider):
+    """`LLMProvider` over Gemini. `client` is a `google.genai.Client`-like object with
+    ``models.generate_content(model=, contents=, config=)``; when None a real client is
+    built (lazy SDK import) with an HTTP timeout of `timeout_s`."""
+
+    NAME = "Gemini"
+    MODEL_VAR = MODEL_VAR
+    KEY_VAR = KEY_VAR
 
     @staticmethod
     def _make_client(api_key: str, timeout_s: float) -> Any:
@@ -505,67 +640,6 @@ class GeminiProvider:
                 contents.append({"role": g_role, "parts": [{"text": text}]})
         return ("\n\n".join(system) if system else None), contents
 
-    def _delay(self, n: int) -> float:
-        step = min(BACKOFF_CAP_S, BACKOFF_BASE_S * (2 ** n))
-        return step * (0.5 + 0.5 * self._rng())
-
-    def _call(self, contents: list[dict], config: dict) -> Any:
-        attempt = 0
-        retries = {"rate_limit": 0, "transient": 0}
-        waited = 0.0
-        failure: LLMProviderError | None = None
-        while True:
-            attempt += 1
-            hint: float | None = None
-            try:
-                return self._client.models.generate_content(model=self.model,
-                                                            contents=contents, config=config)
-            except Exception as e:  # classified below; the original is never re-raised
-                kind, code, desc = _classify(e)
-                desc = self._redact(desc)[:300]
-                if kind == "rate_limit":
-                    hint = retry_hint(e)
-            limit = {"rate_limit": self._max_retries,
-                     "transient": min(TRANSIENT_RETRIES, self._max_retries)}.get(kind, 0)
-            if kind in retries and retries[kind] < limit:
-                delay = self._delay(retries[kind])
-                if hint is not None:
-                    delay = max(hint, delay)
-                if waited + delay > self._max_wait_s:
-                    failure = LLMProviderError(
-                        f"Gemini rate limit / quota still exceeded after {attempt} attempts "
-                        f"({desc}); the next retry ({delay:.0f} s) would exceed the wait "
-                        f"budget of {self._max_wait_s:.0f} s; wait and re-run, or check the "
-                        f"quota for {self.model!r}" if kind == "rate_limit" else
-                        f"Gemini unavailable after {attempt} attempts ({desc}); wait budget "
-                        f"of {self._max_wait_s:.0f} s exhausted",
-                        retryable=True, code=code)
-                    break
-                retries[kind] += 1
-                waited += delay
-                label = "rate limit / quota" if kind == "rate_limit" else "transient error"
-                log.warning("Gemini %s (%s); retry %d/%d in %.2f s%s", label, desc,
-                            retries[kind], limit, delay,
-                            " (server retry delay)" if hint is not None else "")
-                self._sleep(delay)
-                continue
-            if kind == "rate_limit":
-                failure = LLMProviderError(
-                    f"Gemini rate limit / quota still exceeded after {attempt} attempts "
-                    f"({desc}); wait and re-run, or check the quota for {self.model!r}",
-                    retryable=True, code=code)
-            elif kind == "transient":
-                failure = LLMProviderError(
-                    f"Gemini unavailable after {attempt} attempts ({desc})",
-                    retryable=True, code=code)
-            else:
-                hint = (" (check GEMINI_API_KEY and its access to the model)"
-                        if code in (401, 403) else "")
-                failure = LLMProviderError(f"Gemini request failed ({desc}){hint}",
-                                           retryable=False, code=code)
-            break
-        raise failure  # outside the except block: no chained original (it may hold the key)
-
     # --- LLMProvider --------------------------------------------------------------------
 
     def complete_structured(self, messages: list[dict], schema: dict,
@@ -580,68 +654,24 @@ class GeminiProvider:
         think = thinking_config(self.model)
         if think is not None:
             config["thinking_config"] = think
-        resp = self._call(contents, config)
+        resp = self._call(lambda: self._client.models.generate_content(
+            model=self.model, contents=contents, config=config))
 
         try:
             text = resp.text
         except Exception:
             text = None
-        text = text if isinstance(text, str) else ""
-        data: Any = text  # unparsed: off-schema for the worker loop, rejected by the supervisor
-        try:
-            parsed = json.loads(text)
-        except ValueError:
-            parsed = None
-        if isinstance(parsed, dict):
-            data = restore(parsed)
-
         usage = getattr(resp, "usage_metadata", None)
-        inp = _count(getattr(usage, "prompt_token_count", None))
-        cand = _count(getattr(usage, "candidates_token_count", None))
-        thoughts = _count(getattr(usage, "thoughts_token_count", None)) or 0
-        self.last_usage_estimated = inp is None or cand is None
-        if inp is None:
-            inp = estimate_input_tokens(messages)
-        out = (math.ceil(len(text) / 4) if cand is None else cand) + thoughts
-        if self.last_usage_estimated:
-            log.info("Gemini response had no usage metadata; token counts estimated")
-        if self.trace_path is not None:
-            self._trace(messages, schema, max_tokens, resp, text, isinstance(parsed, dict),
-                        data, inp, cand, thoughts)
-        return LLMResult(data=data, input_tokens=inp, output_tokens=out)
+        return self._result(messages, schema, max_tokens, text=text, restore=restore,
+                            inp=_count(getattr(usage, "prompt_token_count", None)),
+                            cand=_count(getattr(usage, "candidates_token_count", None)),
+                            thoughts=_count(getattr(usage, "thoughts_token_count", None)) or 0,
+                            finish=self._finish_reason(resp))
 
-    def _trace(self, messages: list[dict], schema: dict, max_tokens: int, resp: Any,
-               text: str, parsed: bool, data: Any, inp: int, cand: int | None,
-               thoughts: int) -> None:
-        """Append one JSON line describing this reply (``SHIELD_LLM_TRACE``). Never raises."""
+    @staticmethod
+    def _finish_reason(resp: Any) -> str | None:
         try:
-            finish = None
-            cands = getattr(resp, "candidates", None)
-            if isinstance(cands, (list, tuple)) and cands:
-                fr = getattr(cands[0], "finish_reason", None)
-                finish = None if fr is None else str(getattr(fr, "name", fr))
-            last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
-            content = last.get("content")
-            content = content if isinstance(content, str) else json.dumps(content, default=str)
-            rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                   "model": self.model,
-                   "schema": schema.get("title") if isinstance(schema, dict) else None,
-                   "max_tokens": int(max_tokens), "n_messages": len(messages),
-                   "finish_reason": finish,
-                   "tokens": {"input": inp, "output": cand, "thoughts": thoughts},
-                   "parsed": parsed, "raw_text": text,
-                   "data": data if parsed else None,
-                   "last_request": {"role": last.get("role"),
-                                    "content": content[:TRACE_MSG_CHARS]}}
-            line = self._redact(json.dumps(rec, default=str, ensure_ascii=False))
-            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.trace_path.open("a", encoding="utf-8") as f:
-                f.write(line + "\n")
-        except Exception as e:  # a debug aid must never break a run
-            log.warning("could not write the LLM trace: %s", type(e).__name__)
-
-
-def _count(v: Any) -> int | None:
-    if isinstance(v, bool) or not isinstance(v, int):
-        return None
-    return max(0, v)
+            fr = getattr(resp.candidates[0], "finish_reason", None)
+            return None if fr is None else str(getattr(fr, "name", fr))
+        except Exception:
+            return None
