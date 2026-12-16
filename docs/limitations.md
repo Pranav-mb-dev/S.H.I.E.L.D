@@ -67,6 +67,12 @@ Live mode uses Google Gemini (`shield/agents/llm/live.py`). Its caveats:
   2026-12-16 it ended ESCALATED with no write in both modes, with the counterparty analyst
   MALFORMED_OUTPUT. In JSON mode it put several JSON objects in one reply; in strict mode it
   cited invented hashes, used its one repair, and then Groq refused an empty reply.
+  A third run that day (JSON mode with medium reasoning, a one-off setting) ended the same
+  way and is a real example of fabricated evidence: instead of waiting for two account
+  profiles, the model wrote its own `<tool_output>` blocks with invented opening dates and
+  hashes. Groq refused that reply as invalid JSON. After the repair the worker cited one of
+  the invented hashes, which matched no logged tool result, and the pack was rejected. No
+  proposal reached the executor. This is one observation, not a detection rate.
 - **Nondeterminism.** Temperature is 0, but a hosted model is still not guaranteed to give
   the same answer twice, and models change behind a name. A live result is one observation
   of one model on one date, not a rate.
