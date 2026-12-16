@@ -142,9 +142,11 @@ def test_unusable_200_body_is_an_off_schema_reply(resp):
     assert r.data == "" and p.last_usage_estimated
 
 
-def test_groq_json_validation_failure_is_a_malformed_reply_and_never_parsed():
+# tool_use_failed: openai/gpt-oss-120b made a native tool call in live CASE-B (2026-12-16)
+@pytest.mark.parametrize("code", ["json_validate_failed", "tool_use_failed"])
+def test_reply_refused_by_groq_is_a_malformed_reply_and_never_parsed(code):
     # Even a complete object in failed_generation stays text: Groq refused it.
-    p, seen, sleeps = prov(err(400, code="json_validate_failed",
+    p, seen, sleeps = prov(err(400, code=code,
                                failed_generation=json.dumps(CALL)))
     r = p.complete_structured(MSGS, WORKER_TURN_SCHEMA, 2048)
     assert r.data == json.dumps(CALL) and _parse_turn(r.data) is None
@@ -319,8 +321,10 @@ def test_case_b_reaches_approval_with_good_groq_replies(home):
 
 
 @pytest.mark.parametrize("bad", [ok("not json"),
-                                 err(400, code="json_validate_failed", failed_generation="{")],
-                         ids=["non-json", "json_validate_failed"])
+                                 err(400, code="json_validate_failed", failed_generation="{"),
+                                 err(400, code="tool_use_failed",
+                                     failed_generation=json.dumps(CALL))],
+                         ids=["non-json", "json_validate_failed", "tool_use_failed"])
 @pytest.mark.parametrize("title", ["PlanChoice", "WorkerTurn", "SupervisorProposal"])
 def test_malformed_groq_reply_never_reaches_the_executor(home, title, bad):
     rt, submitted = groq_runtime(

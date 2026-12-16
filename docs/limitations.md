@@ -61,10 +61,14 @@ Live mode uses Google Gemini (`shield/agents/llm/live.py`). Its caveats:
 - **Groq** (`shield/agents/llm/groq.py`, optional). It uses JSON mode, which does not enforce
   a schema: our schema is sent as text in the system message and the reply is not adjusted,
   so off-schema replies may be more common than with Gemini. They are handled the same way,
-  as is Groq's own refusal to return broken JSON (HTTP 400 `json_validate_failed`), which
-  reports no token usage and is charged at the full output cap. The schema text adds input
+  as is Groq's own refusal of a reply (HTTP 400: `json_validate_failed` for broken JSON,
+  `tool_use_failed` for a native tool call), which reports no token usage and is charged at
+  the full output cap. The schema text adds input
   tokens to every call; like any overage they are charged after the call, not reserved
-  before it. Groq has no recorded live result yet.
+  before it. Groq has no
+  passing live run yet: on 2026-12-16 CASE-B with `openai/gpt-oss-120b` ended ESCALATED with
+  no write, because the counterparty analyst twice put several JSON objects in one reply
+  (MALFORMED_OUTPUT).
 - **Nondeterminism.** Temperature is 0, but a hosted model is still not guaranteed to give
   the same answer twice, and models change behind a name. A live result is one observation
   of one model on one date, not a rate.

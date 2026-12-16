@@ -13,8 +13,8 @@ the system message. Replies are not adjusted to fit it: the worker loop and the 
 validators decide, as for Gemini.
 
 A malformed reply is never a provider error. Text that is not a JSON object, an empty or
-unreadable HTTP 200 body, and Groq's own refusal to return broken JSON (HTTP 400,
-``json_validate_failed``) all come back as raw text in `LLMResult.data`: off-schema for the
+unreadable HTTP 200 body, and a reply Groq itself refused (HTTP 400: ``json_validate_failed``
+for broken JSON, ``tool_use_failed`` for a native tool call we never offered) all come back as raw text in `LLMResult.data`: off-schema for the
 worker loop (its one repair), rejected by the supervisor.
 
 Retries, backoff (the ``retry-after`` header is honoured), the wait budget and error
@@ -38,7 +38,7 @@ MODEL_VAR, KEY_VAR = "SHIELD_GROQ_MODEL", "GROQ_API_KEY"
 # this is Groq's recommended replacement (console.groq.com/docs/deprecations).
 DEFAULT_MODEL = "openai/gpt-oss-120b"
 REASONING_EFFORT = "low"  # reasoning tokens count toward the output cap (see THINKING_LEVEL)
-_BAD_JSON = "json_validate_failed"
+_BAD_REPLY = frozenset({"json_validate_failed", "tool_use_failed"})
 
 
 class GroqHTTPError(Exception):
@@ -70,8 +70,11 @@ def _body(response: Any) -> Any:
 
 def _messages(messages: list[dict], schema: dict) -> list[dict]:
     """Our messages with the JSON instruction and schema added to the system message."""
-    rule = ("Reply with one JSON object only: no prose and no code fences. It must match "
-            "this JSON Schema:\n" + json.dumps(schema, separators=(",", ":")))
+    rule = ("Reply with one JSON object only: no prose and no code fences. Do not use "
+            "native tool or function calling. When you are given tools to use, request one by "
+            "writing the JSON object described below as your message text; it is run for you "
+            "and the result comes back in the next message. The object must match this JSON "
+            "Schema:\n" + json.dumps(schema, separators=(",", ":")))
     system, rest = [], []
     for m in messages:
         text = m.get("content")
@@ -107,7 +110,7 @@ class GroqProvider(live.LiveProvider):
         if r.status_code == 200:
             return r
         e = GroqHTTPError(r)
-        if r.status_code == 400 and e.status == _BAD_JSON:
+        if r.status_code == 400 and e.status in _BAD_REPLY:
             return e  # the model's reply was bad, not the request: a malformed turn
         raise e
 
@@ -125,7 +128,7 @@ class GroqProvider(live.LiveProvider):
             # No usage is reported for these, so the full output cap is charged.
             return self._result(sent, schema, max_tokens, text=r.failed_generation,
                                 restore=None, inp=None, cand=None, thoughts=0,
-                                finish=_BAD_JSON, estimated_output=int(max_tokens))
+                                finish=r.status, estimated_output=int(max_tokens))
         body = _dict(_body(r))
         choices = body.get("choices")
         choice = _dict(choices[0]) if isinstance(choices, list) and choices else {}
