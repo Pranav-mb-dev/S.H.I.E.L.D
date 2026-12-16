@@ -129,6 +129,40 @@ on 2026-08-16 (https://console.groq.com/docs/deprecations).
 To see each reply with its tokens and latency, for either provider, set `SHIELD_LLM_TRACE` to
 a file path. The trace holds case data.
 
+## Web walkthrough
+
+`shield web` serves a page on `http://127.0.0.1:8765/` (loopback only; `--port` and `--open`
+are the options) that runs the real flow and shows it step by step: the supervisor's plan, the
+sealed work orders, each worker tool call going through the 14 gateway checks, the evidence
+packs, the comparator, the executor's checks, the human approval and the freeze with its
+read-back. Every audit-log entry appears as it is written, with its hash.
+
+```sh
+pip install -e ".[live]"     # only needed for live mode
+shield web --open
+```
+
+- **Stub mode** runs the scripted agents and includes the attack scenarios (A1, A2, A7, A9),
+  the conflicting case CASE-C and the injected-note case. It is instant and offline.
+- **Live mode** uses the model and key from your `.env` (see "Live mode" above) and sends the
+  synthetic case data and the agents' prompts to that provider. A run ends at the human
+  approval step; the page has an approval form that calls the same approver and executor code
+  as `shield approve` (demo PINs above; a wrong PIN, an unknown approver and the person who
+  opened the case are refused and logged).
+- **Time limits.** `seconds` limits count wall-clock time since an account opened, so a slow
+  live model can use up the supervisor's 120 s during the worker phase and the case ends
+  ESCALATED. Live runs therefore offer "Allow 5x longer time limits", on by default and
+  shown on the page. It multiplies only the `seconds` limits, on that run's own temporary
+  copy of `policy.yaml`. Calls, tokens and every other rule are unchanged.
+- Each run gets its own temporary home, deleted when the run is discarded or the server stops.
+  The server has no login, so it only binds to loopback, checks the Host and Origin headers,
+  and sends a strict content-security policy. Keys are read on the server and are never put in
+  a response, a log line or the page; a provider's error message is shown with any key
+  value removed.
+
+Tests: `tests/test_web.py` (server, guards, full runs through the API) and
+`tests/test_web_js.py` (the page's JavaScript against real run events; needs Node.js).
+
 ## Architecture in brief
 
 Two trust zones (details and diagram: [docs/architecture.md](docs/architecture.md)).
@@ -251,6 +285,7 @@ shield/agents/    untrusted zone: supervisor, worker loop, prompts, LLM provider
 shield/data/      seed data
 shield/harness/   attack scenarios, runner, bench
 shield/run.py, shield/runtime.py, shield/cli.py, shield/approval_screen.py   glue
+shield/web/       local web walkthrough (glue): server, run manager, static page
 docs/             architecture, threat model, limitations, results
 tests/            one test file per module, plus boundary and scenario tests
 ```

@@ -25,3 +25,4 @@ markers = ["live: makes a real LLM call; skipped unless SHIELD_LIVE=1 and the ke
 
 [tool.setuptools.package-data]
 "shield.policy" = ["policy.yaml"]
+"shield.web" = ["static/*"]

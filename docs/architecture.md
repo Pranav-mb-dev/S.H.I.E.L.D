@@ -56,7 +56,7 @@ anything an agent wrote.
 | Trusted core | `shield/policy/*` | `policy.yaml` (tools, tiers, callers, argument specs, field trust maps, roles and budgets, actions, threshold) and `loader.py` (strict validation, `PolicyGuard` tamper check) |
 | Trusted core | `shield/tools/*` | `bank.py` (mock bank over `bank.db`), `schemas.py` (tool output schemas), `faults.py` (fault injection for tests and scenarios) |
 | Untrusted zone | `shield/agents/*` | `supervisor.py`, `worker.py` (the worker loop), `prompts.py`, `llm/` (provider interface, metering, stub). Imports nothing from `shield.tools`. |
-| Glue | `shield/runtime.py`, `shield/run.py`, `shield/cli.py`, `shield/approval_screen.py` | Wiring, the end-to-end case run, the command line, the approval screen |
+| Glue | `shield/runtime.py`, `shield/run.py`, `shield/cli.py`, `shield/approval_screen.py`, `shield/web/*` | Wiring, the end-to-end case run, the command line, the approval screen, the local web walkthrough (`shield web`) |
 | Data and harness | `shield/data/seed.py`, `shield/harness/*` | Seed data; the 12 core scenarios, runner and bench |
 
 Import boundaries are enforced by `tests/test_boundaries.py`: the trusted core imports no LLM

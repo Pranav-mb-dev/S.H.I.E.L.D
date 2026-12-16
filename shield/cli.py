@@ -318,3 +318,14 @@ def report(ctx: typer.Context, case: str = typer.Option(..., "--case"),
 
 if __name__ == "__main__":
     app()
+
+
+@app.command()
+def web(port: int = typer.Option(8765, "--port", help="Port to listen on (0 picks a free one)."),
+        open_browser: bool = typer.Option(False, "--open", help="Open the page in a browser.")) -> None:
+    """Serve the step-by-step web walkthrough on localhost (real runs, stub or live)."""
+    from shield.web.server import serve
+
+    def go() -> None:
+        serve("127.0.0.1", port, open_browser)
+    _guarded(go)
