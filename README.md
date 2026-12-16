@@ -119,9 +119,10 @@ shield run --case CASE-B --mode live --provider groq
 `.env`) does the same and also applies to `shield attack ... --mode live`; `--provider` wins
 if both are set. `SHIELD_LLM_MODEL` is the Gemini model and is ignored for Groq.
 
-Retries, error handling and malformed-reply handling are the same code as for Gemini. Groq is
-called in JSON mode, which returns valid JSON but does not enforce our schema, so the schema
-is sent as text and more replies may be refused as malformed. The default is not
+Retries, error handling and malformed-reply handling are the same code as for Gemini. The
+default model is asked for a strict JSON schema; models without strict support get JSON mode,
+with our schema sent as text. CASE-B has not passed live on Groq yet (see
+[docs/limitations.md](docs/limitations.md)). The default is not
 `llama-3.3-70b-versatile` because Groq shut that model down for free and developer accounts
 on 2026-08-16 (https://console.groq.com/docs/deprecations).
 

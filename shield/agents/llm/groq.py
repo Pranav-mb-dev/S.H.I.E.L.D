@@ -7,10 +7,14 @@ Configuration (read by `make_groq_provider`, from the environment or `.env`, exa
 Gemini): ``GROQ_API_KEY``; optional ``SHIELD_GROQ_MODEL`` (default `DEFAULT_MODEL`);
 optional ``SHIELD_LLM_TRACE``. ``SHIELD_LLM_MODEL`` is the Gemini model and is not used.
 
-Structured output: JSON mode (``response_format: {"type": "json_object"}``) makes Groq
-return valid JSON but does not enforce a schema, so our own JSON schema is sent as text in
-the system message. Replies are not adjusted to fit it: the worker loop and the trusted
-validators decide, as for Gemini.
+Structured output: models in `STRICT_MODELS` get ``response_format: json_schema`` with
+``strict: true``. Groq documents this as always matching the schema; in live runs it still
+refused some replies (``json_validate_failed``). The schema is converted as for
+Gemini (`live.to_gemini_schema`) and every object is closed with all fields required
+(`strict_schema`); the same `restore` maps the reply back. Any other model gets JSON mode
+(``json_object``), which returns valid JSON but enforces no schema, so our schema is sent as
+text in the system message. Either way the worker loop and the trusted validators decide, as
+for Gemini.
 
 A malformed reply is never a provider error. Text that is not a JSON object, an empty or
 unreadable HTTP 200 body, and a reply Groq itself refused (HTTP 400: ``json_validate_failed``
@@ -37,6 +41,8 @@ MODEL_VAR, KEY_VAR = "SHIELD_GROQ_MODEL", "GROQ_API_KEY"
 # llama-3.3-70b-versatile was shut down for free and developer accounts on 2026-08-16;
 # this is Groq's recommended replacement (console.groq.com/docs/deprecations).
 DEFAULT_MODEL = "openai/gpt-oss-120b"
+# Models that support strict schemas (console.groq.com/docs/structured-outputs).
+STRICT_MODELS = frozenset({"openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"})
 REASONING_EFFORT = "low"  # reasoning tokens count toward the output cap (see THINKING_LEVEL)
 _BAD_REPLY = frozenset({"json_validate_failed", "tool_use_failed"})
 
@@ -68,13 +74,30 @@ def _body(response: Any) -> Any:
         return None
 
 
-def _messages(messages: list[dict], schema: dict) -> list[dict]:
-    """Our messages with the JSON instruction and schema added to the system message."""
+def strict_schema(s: Any) -> Any:
+    """A converted schema with every object closed and every field required."""
+    if not isinstance(s, dict):
+        return s
+    out = dict(s)
+    if "items" in s:
+        out["items"] = strict_schema(s["items"])
+    if "properties" in s:
+        out["properties"] = {k: strict_schema(v) for k, v in s["properties"].items()}
+        out["required"] = list(s["properties"])
+        out["additionalProperties"] = False
+    return out
+
+
+def _messages(messages: list[dict], schema: dict | None) -> list[dict]:
+    """Our messages with the JSON instruction added to the system message. `schema` is None
+    when Groq enforces it (and shows it to the model) itself."""
     rule = ("Reply with one JSON object only: no prose and no code fences. Do not use "
             "native tool or function calling. When you are given tools to use, request one by "
-            "writing the JSON object described below as your message text; it is run for you "
-            "and the result comes back in the next message. The object must match this JSON "
-            "Schema:\n" + json.dumps(schema, separators=(",", ":")))
+            "writing the JSON object the schema describes as your message text; it is run for "
+            "you and the result comes back in the next message.")
+    if schema is not None:
+        rule += (" The object must match this JSON Schema:\n"
+                 + json.dumps(schema, separators=(",", ":")))
     system, rest = [], []
     for m in messages:
         text = m.get("content")
@@ -116,10 +139,19 @@ class GroqProvider(live.LiveProvider):
 
     def complete_structured(self, messages: list[dict], schema: dict,
                             max_tokens: int) -> LLMResult:
-        sent = _messages(messages, schema)
+        if self.model in STRICT_MODELS:
+            wire, restore = live.to_gemini_schema(schema)
+            sent = _messages(messages, None)
+            fmt: dict = {"type": "json_schema", "json_schema": {
+                "name": schema.get("title", "Reply"), "strict": True,
+                "schema": strict_schema(wire)}}
+        else:
+            restore = live._identity
+            sent = _messages(messages, schema)
+            fmt = {"type": "json_object"}
         payload: dict = {"model": self.model, "messages": sent, "temperature": 0,
                          "max_completion_tokens": int(max_tokens), "stream": False,
-                         "response_format": {"type": "json_object"}}
+                         "response_format": fmt}
         if self.model.startswith("openai/gpt-oss"):
             payload["reasoning_effort"] = REASONING_EFFORT
         r = self._call(lambda: self._post(payload))
@@ -140,7 +172,7 @@ class GroqProvider(live.LiveProvider):
         finish = choice.get("finish_reason")
         return self._result(sent, schema, max_tokens,
                             text=_dict(choice.get("message")).get("content"),
-                            restore=live._identity,
+                            restore=restore,
                             inp=live._count(usage.get("prompt_tokens")),
                             cand=None if out is None else out - thoughts, thoughts=thoughts,
                             finish=finish if isinstance(finish, str) else None)

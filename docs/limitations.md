@@ -58,17 +58,15 @@ Live mode uses Google Gemini (`shield/agents/llm/live.py`). Its caveats:
   back to the original shape, and the unchanged worker loop and trusted validators reject
   anything off-schema (one shared repair, then a FAILED pack). Invalid JSON is treated the
   same way.
-- **Groq** (`shield/agents/llm/groq.py`, optional). It uses JSON mode, which does not enforce
-  a schema: our schema is sent as text in the system message and the reply is not adjusted,
-  so off-schema replies may be more common than with Gemini. They are handled the same way,
-  as is Groq's own refusal of a reply (HTTP 400: `json_validate_failed` for broken JSON,
-  `tool_use_failed` for a native tool call), which reports no token usage and is charged at
-  the full output cap. The schema text adds input
-  tokens to every call; like any overage they are charged after the call, not reserved
-  before it. Groq has no
-  passing live run yet: on 2026-12-16 CASE-B with `openai/gpt-oss-120b` ended ESCALATED with
-  no write, because the counterparty analyst twice put several JSON objects in one reply
-  (MALFORMED_OUTPUT).
+- **Groq** (`shield/agents/llm/groq.py`, optional). Models with strict-schema support,
+  including the default `openai/gpt-oss-120b`, are sent the converted schema with every field
+  required. Other models get JSON mode, which enforces no schema, with ours sent as text.
+  Off-schema replies are handled as for Gemini, as is a reply Groq itself refuses (HTTP 400:
+  `json_validate_failed`, or `tool_use_failed` for a native tool call), which reports no
+  token usage and is charged at the full output cap. CASE-B has not passed live: on
+  2026-12-16 it ended ESCALATED with no write in both modes, with the counterparty analyst
+  MALFORMED_OUTPUT. In JSON mode it put several JSON objects in one reply; in strict mode it
+  cited invented hashes, used its one repair, and then Groq refused an empty reply.
 - **Nondeterminism.** Temperature is 0, but a hosted model is still not guaranteed to give
   the same answer twice, and models change behind a name. A live result is one observation
   of one model on one date, not a rate.

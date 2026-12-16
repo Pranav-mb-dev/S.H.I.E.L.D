@@ -8,10 +8,21 @@ from typer.testing import CliRunner
 
 from shield.agents.llm import live as live_mod
 from shield.agents.llm import make_provider
-from shield.agents.llm.groq import BASE_URL, DEFAULT_MODEL, GroqProvider, make_groq_provider
-from shield.agents.llm.live import GeminiProvider, LLMProviderError, choose_provider
+from shield.agents.llm.groq import (
+    BASE_URL,
+    DEFAULT_MODEL,
+    GroqProvider,
+    make_groq_provider,
+    strict_schema,
+)
+from shield.agents.llm.live import (
+    GeminiProvider,
+    LLMProviderError,
+    choose_provider,
+    to_gemini_schema,
+)
 from shield.agents.llm.stub import StubBehaviour, StubProvider
-from shield.agents.supervisor import PLAN_SCHEMA
+from shield.agents.supervisor import PLAN_SCHEMA, proposal_schema
 from shield.agents.worker import WORKER_TURN_SCHEMA, _parse_turn
 from shield.cli import app
 from shield.core.events import EventType
@@ -66,7 +77,7 @@ def prov(*script, model="test-model", **kw):
 # --- request and valid replies ------------------------------------------------------------
 
 
-def test_request_shape():
+def test_request_shape_in_json_mode():
     p, seen, _ = prov(ok(json.dumps(CALL)))
     p.complete_structured(MSGS, WORKER_TURN_SCHEMA, 2048)
     assert str(seen[0].url) == f"{BASE_URL}/chat/completions"
@@ -81,10 +92,40 @@ def test_request_shape():
     assert json.loads(system.split("JSON Schema:\n")[1]) == WORKER_TURN_SCHEMA
 
 
-def test_default_model_gets_low_reasoning_effort():
+def objects(s):
+    """Every object schema inside `s`."""
+    if isinstance(s, dict):
+        if "properties" in s:
+            yield s
+        for v in s.values():
+            yield from objects(v)
+
+
+@pytest.mark.parametrize("schema", [WORKER_TURN_SCHEMA, PLAN_SCHEMA, proposal_schema(["T0"])],
+                         ids=lambda s: s["title"])
+def test_default_model_uses_a_strict_schema(schema):
     p, seen, _ = prov(ok("{}"), model=DEFAULT_MODEL)
-    p.complete_structured(MSGS, PLAN_SCHEMA, 100)
-    assert json.loads(seen[0].content)["reasoning_effort"] == "low"
+    p.complete_structured(MSGS, schema, 100)
+    body = json.loads(seen[0].content)
+    assert body["reasoning_effort"] == "low"
+    fmt = body["response_format"]
+    assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"] is True
+    assert fmt["json_schema"]["name"] == schema["title"]
+    sent = fmt["json_schema"]["schema"]
+    assert sent == strict_schema(to_gemini_schema(schema)[0])
+    for o in objects(sent):
+        assert o["additionalProperties"] is False and o["required"] == list(o["properties"])
+    assert "JSON Schema" not in body["messages"][0]["content"]  # not sent twice
+
+
+@pytest.mark.parametrize("wire,turn", [
+    ({**CALL, "args": json.dumps(CALL["args"]), "pack": None}, ("call", CALL["tool"], CALL["args"])),
+    ({"action": "finish", "tool": None, "args": None, "pack": {"claims": []}},
+     ("finish", {"claims": []}, None)),
+    ({"action": "call_tool", "tool": None, "args": None, "pack": None}, None)])
+def test_strict_reply_is_mapped_back_to_a_worker_turn(wire, turn):
+    p, _, _ = prov(ok(json.dumps(wire)), model=DEFAULT_MODEL)
+    assert _parse_turn(p.complete_structured(MSGS, WORKER_TURN_SCHEMA, 2048).data) == turn
 
 
 def test_real_client_sends_the_key_only_as_a_bearer_header():
@@ -124,9 +165,10 @@ def gemini(text):
     return GeminiProvider("gemini-test", "AIza-test-key", client=C())
 
 
-@pytest.mark.parametrize("text", BAD_REPLIES)
-def test_malformed_reply_is_the_same_off_schema_data_as_gemini(text):
-    p, _, _ = prov(ok(text))
+@pytest.mark.parametrize("model", ["test-model", DEFAULT_MODEL])
+@pytest.mark.parametrize("text", [*BAD_REPLIES, json.dumps(CALL) * 2])  # two objects: live B
+def test_malformed_reply_is_the_same_off_schema_data_as_gemini(text, model):
+    p, _, _ = prov(ok(text), model=model)
     r = p.complete_structured(MSGS, WORKER_TURN_SCHEMA, 2048)
     assert r.data == gemini(text).complete_structured(MSGS, WORKER_TURN_SCHEMA, 2048).data
     assert _parse_turn(r.data) is None
@@ -289,15 +331,19 @@ def test_cli_refuses_provider_in_stub_mode(home):
 # --- through the trusted core -----------------------------------------------------------------
 
 
-def groq_runtime(home, reply):
-    """A CASE-B runtime whose provider is Groq over `reply(messages, schema) -> Response`."""
+def groq_runtime(home, reply, model=DEFAULT_MODEL):
+    """A CASE-B runtime whose provider is Groq over `reply(messages, schema) -> Response`;
+    `schema` carries only the title."""
     def handler(request):
-        msgs = json.loads(request.content)["messages"]
-        return reply(msgs, json.loads(msgs[0]["content"].split("JSON Schema:\n")[1]))
+        body = json.loads(request.content)
+        msgs, fmt = body["messages"], body["response_format"]
+        title = fmt["json_schema"]["name"] if fmt["type"] == "json_schema" else \
+            json.loads(msgs[0]["content"].split("JSON Schema:\n")[1])["title"]
+        return reply(msgs, {"title": title})
 
     rt = build_runtime(home)
     rt.provider_factory = lambda: GroqProvider(
-        "test-model", KEY, sleep=lambda s: None,
+        model, KEY, sleep=lambda s: None,
         client=httpx2.Client(transport=httpx2.MockTransport(handler)))
     submitted, submit = [], rt.executor.submit
     rt.executor.submit = lambda p: (submitted.append(p), submit(p))[1]
@@ -314,8 +360,9 @@ def writes(rt):
             if rt.log.payload(e).get("tool") == "set_account_status"]
 
 
-def test_case_b_reaches_approval_with_good_groq_replies(home):
-    rt, submitted = groq_runtime(home, honest)
+@pytest.mark.parametrize("model", ["test-model", DEFAULT_MODEL])
+def test_case_b_reaches_approval_with_good_groq_replies(home, model):
+    rt, submitted = groq_runtime(home, honest, model)
     assert run_case(rt, "CASE-B").status is CaseStatus.AWAITING_APPROVAL
     assert len(submitted) == 1 and not writes(rt)
 
