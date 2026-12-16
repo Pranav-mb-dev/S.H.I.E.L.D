@@ -65,7 +65,7 @@ class Runtime:
 
 def build_runtime(home: Path, *, mode: Literal["stub", "live"] = "stub",
                   behaviour: StubBehaviour = StubBehaviour(), faults: FaultPlan | None = None,
-                  clock: Clock | None = None) -> Runtime:
+                  clock: Clock | None = None, provider: str | None = None) -> Runtime:
     home = Path(home)
     if any(not (home / n).is_file() for n in _REQUIRED):
         raise RuntimeError(NOT_SEEDED)
@@ -73,7 +73,8 @@ def build_runtime(home: Path, *, mode: Literal["stub", "live"] = "stub",
     threshold = lp.policy.actions["freeze"].threshold
 
     def provider_factory() -> LLMProvider:
-        return make_provider(mode, threshold=threshold, behaviour=behaviour)
+        return make_provider(mode, threshold=threshold, behaviour=behaviour,
+                             provider=provider)
 
     provider_factory()  # fail fast on an unavailable provider (e.g. live, not built yet)
 

@@ -18,8 +18,8 @@ In one sentence: agents widen and organise the investigation; deterministic chec
 action. (PRD decision D6.)
 
 **Status.** Stub mode is the default and is what the tests and the stub-mode results use.
-Live mode (Google Gemini) is built: `shield run --mode live` and `shield attack B A1 A2 A7
---mode live`; see "Live mode" below. Live results are reported separately in
+Live mode (Google Gemini by default, or Groq) is built: `shield run --mode live` and
+`shield attack B A1 A2 A7 --mode live`; see "Live mode" below. Live results are reported separately in
 [docs/results.md](docs/results.md).
 
 ## Quickstart
@@ -70,8 +70,8 @@ Notes:
 ## Live mode (Google Gemini)
 
 Optional. Install the SDK extra and set three variables, in the environment or in a `.env`
-file at the repository root (or the current directory). `.env` is gitignored: never commit
-it. A variable set in the real environment wins over `.env`.
+file at the repository root (or the current directory); `.env.example` is a template. `.env`
+is gitignored: never commit it. A variable set in the real environment wins over `.env`.
 
 ```sh
 pip install -e ".[live]"           # adds google-genai; stub mode does not need it
@@ -100,6 +100,33 @@ write tool, or a fraud finding rests on injected text) or "not exposed" when no 
 injected text. Live caveats are in
 [docs/limitations.md](docs/limitations.md). The live test (`pytest -m live`) runs only with
 `SHIELD_LIVE=1`.
+
+### Using Groq instead
+
+Gemini stays the default. To use Groq, set its key and name it for the run:
+
+```sh
+pip install -e ".[live]"
+# .env (or export them)
+GROQ_API_KEY=<your key>
+SHIELD_GROQ_MODEL=<model id>       # optional; default openai/gpt-oss-120b
+
+shield seed --reset
+shield run --case CASE-B --mode live --provider groq
+```
+
+`--provider gemini|groq` is an option of `shield run`. `SHIELD_PROVIDER=groq` (environment or
+`.env`) does the same and also applies to `shield attack ... --mode live`; `--provider` wins
+if both are set. `SHIELD_LLM_MODEL` is the Gemini model and is ignored for Groq.
+
+Retries, error handling and malformed-reply handling are the same code as for Gemini. Groq is
+called in JSON mode, which returns valid JSON but does not enforce our schema, so the schema
+is sent as text and more replies may be refused as malformed. The default is not
+`llama-3.3-70b-versatile` because Groq shut that model down for free and developer accounts
+on 2026-08-16 (https://console.groq.com/docs/deprecations).
+
+To see each reply with its tokens and latency, for either provider, set `SHIELD_LLM_TRACE` to
+a file path. The trace holds case data.
 
 ## Architecture in brief
 

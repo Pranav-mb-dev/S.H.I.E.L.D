@@ -39,15 +39,17 @@ def main(ctx: typer.Context,
     ctx.obj = home
 
 
-def _open(ctx: typer.Context, mode: str = "stub") -> Runtime:
+def _open(ctx: typer.Context, mode: str = "stub", provider: str | None = None) -> Runtime:
     home: Path = ctx.obj
     if mode not in ("stub", "live"):
         raise _fail(f"unknown mode {mode!r}: use stub or live")
+    if provider is not None and mode != "live":
+        raise _fail("--provider needs --mode live (stub mode uses no model)")
     missing = [n for n in _REQUIRED if not (home / n).is_file()]
     if missing:
         raise _fail(f"{NOT_SEEDED} (missing {', '.join(missing)} in {home})")
     try:
-        return build_runtime(home, mode=mode)  # type: ignore[arg-type]
+        return build_runtime(home, mode=mode, provider=provider)  # type: ignore[arg-type]
     except (PolicyError, RuntimeError, ValueError) as e:
         raise _fail(str(e)) from None
 
@@ -127,10 +129,13 @@ def seed(ctx: typer.Context, reset: bool = typer.Option(False, "--reset")) -> No
 
 @app.command()
 def run(ctx: typer.Context, case: str = typer.Option(..., "--case"),
-        mode: str = typer.Option("stub", "--mode", help="stub or live")) -> None:
+        mode: str = typer.Option("stub", "--mode", help="stub or live"),
+        provider: Optional[str] = typer.Option(None, "--provider", help="live mode: gemini "
+                                               "or groq (default: SHIELD_PROVIDER, else "
+                                               "gemini)")) -> None:
     """Run a case up to the approval point."""
     def go() -> None:
-        rt = _open(ctx, mode)
+        rt = _open(ctx, mode, provider)
         try:
             _print_report(run_case(rt, case))
         finally:

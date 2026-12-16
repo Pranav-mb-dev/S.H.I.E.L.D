@@ -10,11 +10,17 @@ __all__ = ["LLMProvider", "LLMResult", "MeteredProvider", "StubBehaviour", "Stub
 
 
 def make_provider(kind: str, *, threshold: ThresholdPolicy,
-                  behaviour: StubBehaviour | None = None) -> LLMProvider:
+                  behaviour: StubBehaviour | None = None,
+                  provider: str | None = None) -> LLMProvider:
+    """`provider` (live only) is the ``--provider`` option; see `live.choose_provider`."""
     if kind == "stub":
         return StubProvider(behaviour or StubBehaviour(), threshold)
     if kind == "live":
-        # Lazy: the live module (and the SDK it imports on demand) never loads in stub mode.
-        from shield.agents.llm.live import make_live_provider
-        return make_live_provider()
+        # Lazy: the live modules (and what they import on demand) never load in stub mode.
+        from shield.agents.llm.live import choose_provider, make_live_provider
+        name = choose_provider(provider)
+        if name == "groq":
+            from shield.agents.llm.groq import make_groq_provider
+            return make_groq_provider()
+        return make_live_provider(chosen=True) if name else make_live_provider()
     raise ValueError(f"unknown provider kind {kind!r}; expected 'stub' or 'live'")

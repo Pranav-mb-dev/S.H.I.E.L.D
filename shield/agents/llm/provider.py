@@ -19,6 +19,8 @@ class LLMResult:
     data: dict = field(hash=False)
     input_tokens: int
     output_tokens: int
+    # Live providers only: seconds for the answered request, without retries and waits.
+    latency_s: float | None = field(default=None, compare=False)
 
 
 class LLMProvider(Protocol):

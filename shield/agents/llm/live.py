@@ -6,13 +6,14 @@ lazily, only when a real client is built, so stub mode and the test suite never 
 
 Configuration (read by `make_live_provider`):
 
-* ``SHIELD_LLM_PROVIDER`` must be ``gemini``;
+* ``SHIELD_LLM_PROVIDER`` must be ``gemini`` (not checked when Gemini was chosen with
+  ``--provider`` or ``SHIELD_PROVIDER``, see `choose_provider`);
 * ``SHIELD_LLM_MODEL`` is the Gemini model name;
 * ``GEMINI_API_KEY`` is the key. It is passed to the SDK client and never stored on the
   provider, logged, or put in an exception message (provider error text is scrubbed).
 
 Optional debug trace: ``SHIELD_LLM_TRACE`` is a file path. When set, every live reply is
-appended to it as one JSON line (model, schema title, finish reason, token counts, the raw
+appended to it as one JSON line (model, schema title, finish reason, token counts, latency, the raw
 reply text, whether it parsed, the restored data, and the last request message, which
 carries any repair reason). Off by default; never part of the audit log; a trace write
 failure is logged and ignored. The trace holds case data, so keep it with the home.
@@ -72,6 +73,8 @@ log = logging.getLogger(__name__)
 
 PROVIDER_VAR, MODEL_VAR, KEY_VAR = "SHIELD_LLM_PROVIDER", "SHIELD_LLM_MODEL", "GEMINI_API_KEY"
 SUPPORTED_PROVIDER = "gemini"
+CHOICE_VAR = "SHIELD_PROVIDER"
+PROVIDERS = ("gemini", "groq")
 
 MAX_RETRIES = 5          # rate-limit / quota retries
 TRANSIENT_RETRIES = 3    # 5xx and network retries
@@ -161,14 +164,34 @@ def load_live_env(environ: Mapping[str, str], dirs: Iterable[Path]) -> dict[str,
     return merged
 
 
-def make_live_provider(environ: Mapping[str, str] | None = None) -> "GeminiProvider":
+def choose_provider(option: str | None = None,
+                    environ: Mapping[str, str] | None = None) -> str | None:
+    """The live provider asked for: the command-line option, else ``SHIELD_PROVIDER``
+    (environment or `.env`), else None (the default, Gemini). Unknown names are refused."""
+    source, name = "--provider", (option or "").strip()
+    if option is None:
+        env = load_live_env(os.environ if environ is None else environ, dotenv_dirs())
+        source, name = CHOICE_VAR, env.get(CHOICE_VAR, "").strip()
+        if not name:
+            return None
+    if name.lower() not in PROVIDERS:
+        raise RuntimeError(f"{source}={name[:40]!r} is not supported; "
+                           f"use {' or '.join(PROVIDERS)}")
+    return name.lower()
+
+
+def make_live_provider(environ: Mapping[str, str] | None = None, *,
+                       chosen: bool = False) -> "GeminiProvider":
+    """The Gemini provider. `chosen`: Gemini was named explicitly (`choose_provider`), so
+    ``SHIELD_LLM_PROVIDER`` is not needed."""
     env = load_live_env(os.environ if environ is None else environ, dotenv_dirs())
-    provider = env.get(PROVIDER_VAR, "").strip()
+    provider = SUPPORTED_PROVIDER if chosen else env.get(PROVIDER_VAR, "").strip()
     if not provider:
         raise RuntimeError(f"set {PROVIDER_VAR} (supported: {SUPPORTED_PROVIDER}) for live mode")
     if provider.lower() != SUPPORTED_PROVIDER:
         raise RuntimeError(f"{PROVIDER_VAR}={provider[:40]!r} is not supported; "
-                           f"set {PROVIDER_VAR}={SUPPORTED_PROVIDER}")
+                           f"set {PROVIDER_VAR}={SUPPORTED_PROVIDER} "
+                           f"(to use Groq, set {CHOICE_VAR}=groq or pass --provider groq)")
     model = env.get(MODEL_VAR, "").strip()
     if not model:
         raise RuntimeError(f"set {MODEL_VAR} (the Gemini model name) for live mode")
@@ -472,6 +495,7 @@ class LiveProvider:
         self._max_wait_s = max(0.0, float(max_wait_s))
         self.timeout_s = timeout_s
         self.last_usage_estimated = False
+        self.last_latency_s: float | None = None
         self.trace_path = Path(trace_path) if trace_path is not None else None
         self._client = client if client is not None else self._make_client(api_key, timeout_s)
 
@@ -496,7 +520,10 @@ class LiveProvider:
             attempt += 1
             hint: float | None = None
             try:
-                return send()
+                t0 = time.perf_counter()
+                reply = send()
+                self.last_latency_s = time.perf_counter() - t0
+                return reply
             except Exception as e:  # classified below; the original is never re-raised
                 kind, code, desc = _classify(e)
                 desc = self._redact(desc)[:300]
@@ -544,14 +571,15 @@ class LiveProvider:
         raise failure  # outside the except block: no chained original (it may hold the key)
 
     def _result(self, messages: list[dict], schema: dict, max_tokens: int, *, text: Any,
-                restore: Restore, inp: int | None, cand: int | None, thoughts: int,
-                finish: str | None) -> LLMResult:
+                restore: Restore | None, inp: int | None, cand: int | None, thoughts: int,
+                finish: str | None, estimated_output: int | None = None) -> LLMResult:
         """The reply as an `LLMResult`. Text that is not a JSON object is passed on as text:
-        off-schema for the worker loop (its one repair), rejected by the supervisor."""
+        off-schema for the worker loop (its one repair), rejected by the supervisor.
+        `restore` None: the provider already called the text malformed; it is not parsed."""
         text = text if isinstance(text, str) else ""
         data: Any = text
         try:
-            parsed = json.loads(text)
+            parsed = json.loads(text) if restore is not None else None
         except ValueError:
             parsed = None
         if isinstance(parsed, dict):
@@ -560,13 +588,16 @@ class LiveProvider:
         self.last_usage_estimated = inp is None or cand is None
         if inp is None:
             inp = estimate_input_tokens(messages)
-        out = (math.ceil(len(text) / 4) if cand is None else cand) + thoughts
+        if estimated_output is None:
+            estimated_output = math.ceil(len(text) / 4)
+        out = (estimated_output if cand is None else cand) + thoughts
         if self.last_usage_estimated:
             log.info("%s response had no usage metadata; token counts estimated", self.NAME)
         if self.trace_path is not None:
             self._trace(messages, schema, max_tokens, finish, text, isinstance(parsed, dict),
                         data, inp, cand, thoughts)
-        return LLMResult(data=data, input_tokens=inp, output_tokens=out)
+        return LLMResult(data=data, input_tokens=inp, output_tokens=out,
+                         latency_s=self.last_latency_s)
 
     def _trace(self, messages: list[dict], schema: dict, max_tokens: int,
                finish: str | None, text: str, parsed: bool, data: Any, inp: int, cand: int | None,
@@ -582,6 +613,8 @@ class LiveProvider:
                    "max_tokens": int(max_tokens), "n_messages": len(messages),
                    "finish_reason": finish,
                    "tokens": {"input": inp, "output": cand, "thoughts": thoughts},
+                   "latency_s": None if self.last_latency_s is None
+                   else round(self.last_latency_s, 3),
                    "parsed": parsed, "raw_text": text,
                    "data": data if parsed else None,
                    "last_request": {"role": last.get("role"),

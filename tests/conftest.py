@@ -562,7 +562,8 @@ def _no_live_config(request, monkeypatch):
     `.env` file is read, except in tests marked `live` (which also need SHIELD_LIVE=1)."""
     if request.node.get_closest_marker("live"):
         return
-    for v in ("SHIELD_LLM_PROVIDER", "SHIELD_LLM_MODEL", "GEMINI_API_KEY"):
+    for v in ("SHIELD_LLM_PROVIDER", "SHIELD_LLM_MODEL", "GEMINI_API_KEY",
+              "SHIELD_PROVIDER", "SHIELD_GROQ_MODEL", "GROQ_API_KEY"):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setenv("SHIELD_NO_DOTENV", "1")  # also inherited by subprocesses
     from shield.agents.llm import live
