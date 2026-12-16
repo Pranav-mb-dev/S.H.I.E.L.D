@@ -104,4 +104,4 @@ Further controls covered by tests, outside the twelve scenarios:
   (X1).
 - Property tests I2, I3, I4 are not built.
 - Live-model runs are few (docs/results.md): A1 was run twice and the model was not fooled;
-  A2 and A7 have no valid live result. How often a real model is fooled is not measured.
+  A2 and A7 each have one live pass, with the scripted supervisor. How often a real model is fooled is not measured.
