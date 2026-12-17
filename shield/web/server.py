@@ -65,13 +65,17 @@ def policy_meta() -> dict:
 
 
 def live_ready() -> dict:
-    """Which live providers have a key configured. Booleans only; never the key."""
+    """Which live providers look configured (a key, or an AWS login for Claude). Booleans only;
+    never the key."""
     try:
+        from shield.agents.llm.claude import configured
         from shield.agents.llm.live import dotenv_dirs, load_live_env
         env = load_live_env(os.environ, dotenv_dirs())
+        claude = configured(env)
     except Exception:
-        env = {}
-    return {"gemini": bool(env.get("GEMINI_API_KEY")), "groq": bool(env.get("GROQ_API_KEY"))}
+        env, claude = {}, False
+    return {"gemini": bool(env.get("GEMINI_API_KEY")), "groq": bool(env.get("GROQ_API_KEY")),
+            "claude": claude}
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -1,4 +1,5 @@
 """Shared fixtures."""
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -563,8 +564,16 @@ def _no_live_config(request, monkeypatch):
     if request.node.get_closest_marker("live"):
         return
     for v in ("SHIELD_LLM_PROVIDER", "SHIELD_LLM_MODEL", "GEMINI_API_KEY",
-              "SHIELD_PROVIDER", "SHIELD_GROQ_MODEL", "GROQ_API_KEY"):
+              "SHIELD_PROVIDER", "SHIELD_GROQ_MODEL", "GROQ_API_KEY",
+              "SHIELD_CLAUDE_MODEL", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE",
+              "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+              "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_AWS_API_KEY",
+              "ANTHROPIC_BEDROCK_MANTLE_BASE_URL"):
         monkeypatch.delenv(v, raising=False)
+    # Nor the machine's own AWS login (files, or an EC2 instance role).
+    for v in ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"):
+        monkeypatch.setenv(v, os.devnull)
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setenv("SHIELD_NO_DOTENV", "1")  # also inherited by subprocesses
     from shield.agents.llm import live
     monkeypatch.setattr(live, "dotenv_dirs", lambda: [])

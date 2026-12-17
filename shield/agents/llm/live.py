@@ -74,7 +74,7 @@ log = logging.getLogger(__name__)
 PROVIDER_VAR, MODEL_VAR, KEY_VAR = "SHIELD_LLM_PROVIDER", "SHIELD_LLM_MODEL", "GEMINI_API_KEY"
 SUPPORTED_PROVIDER = "gemini"
 CHOICE_VAR = "SHIELD_PROVIDER"
-PROVIDERS = ("gemini", "groq")
+PROVIDERS = ("gemini", "groq", "claude")
 
 MAX_RETRIES = 5          # rate-limit / quota retries
 TRANSIENT_RETRIES = 3    # 5xx and network retries
@@ -191,7 +191,8 @@ def make_live_provider(environ: Mapping[str, str] | None = None, *,
     if provider.lower() != SUPPORTED_PROVIDER:
         raise RuntimeError(f"{PROVIDER_VAR}={provider[:40]!r} is not supported; "
                            f"set {PROVIDER_VAR}={SUPPORTED_PROVIDER} "
-                           f"(to use Groq, set {CHOICE_VAR}=groq or pass --provider groq)")
+                           f"(to use Groq or Claude, set {CHOICE_VAR}=groq or claude, "
+                           f"or pass --provider)")
     model = env.get(MODEL_VAR, "").strip()
     if not model:
         raise RuntimeError(f"set {MODEL_VAR} (the Gemini model name) for live mode")
@@ -477,7 +478,8 @@ class LiveProvider:
 
     NAME = "LLM"
     MODEL_VAR = ""
-    KEY_VAR = ""
+    KEY_VAR = ""      # "" when the provider can work without a key of its own
+    ACCESS_HINT = ""  # what to check on a 401/403; default: the key
 
     def __init__(self, model: str, api_key: str, *, client: Any = None,
                  sleep: Callable[[float], None] = time.sleep, max_retries: int = MAX_RETRIES,
@@ -485,7 +487,7 @@ class LiveProvider:
                  max_wait_s: float = MAX_WAIT_S, trace_path: Path | None = None):
         if not model:
             raise RuntimeError(f"set {self.MODEL_VAR}")
-        if not api_key:
+        if self.KEY_VAR and not api_key:
             raise RuntimeError(f"set {self.KEY_VAR}")
         self.model = model
         self._redact = _Redactor(api_key)
@@ -563,8 +565,8 @@ class LiveProvider:
                     f"{self.NAME} unavailable after {attempt} attempts ({desc})",
                     retryable=True, code=code)
             else:
-                hint = (f" (check {self.KEY_VAR} and its access to the model)"
-                        if code in (401, 403) else "")
+                check = self.ACCESS_HINT or f"check {self.KEY_VAR} and its access to the model"
+                hint = f" ({check})" if code in (401, 403) else ""
                 failure = LLMProviderError(f"{self.NAME} request failed ({desc}){hint}",
                                            retryable=False, code=code)
             break
@@ -631,6 +633,21 @@ def _count(v: Any) -> int | None:
     if isinstance(v, bool) or not isinstance(v, int):
         return None
     return max(0, v)
+
+
+def split_system(messages: list[dict]) -> tuple[str | None, list[dict]]:
+    """(system text or None, the user and assistant turns as plain text)."""
+    system: list[str] = []
+    turns: list[dict] = []
+    for m in messages:
+        text = m.get("content")
+        text = text if isinstance(text, str) else json.dumps(text)
+        if m.get("role") == "system":
+            system.append(text)
+        else:
+            turns.append({"role": "assistant" if m.get("role") == "assistant" else "user",
+                          "content": text})
+    return ("\n\n".join(system) if system else None), turns
 
 
 class GeminiProvider(LiveProvider):

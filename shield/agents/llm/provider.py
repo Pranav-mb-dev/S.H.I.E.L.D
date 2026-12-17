@@ -24,7 +24,8 @@ class LLMResult:
 
 
 class LLMProvider(Protocol):
-    """Structured completion at temperature 0. `max_tokens` caps output tokens."""
+    """Structured completion, at temperature 0 where the model allows it. `max_tokens` caps
+    output tokens."""
 
     def complete_structured(self, messages: list[dict], schema: dict,
                             max_tokens: int) -> LLMResult: ...

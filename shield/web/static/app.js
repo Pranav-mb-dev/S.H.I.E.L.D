@@ -243,8 +243,8 @@
     const live = $('#mode').value === 'live';
     $('#presetWrap').hidden = live; $('#caseWrap').hidden = !live; $('#provWrap').hidden = !live; $('#relaxWrap').hidden = !live; $('#livenote').hidden = !live;
     if (live) {
-      const ok = M.live; const any = ok.gemini || ok.groq;
-      $('#blurb').textContent = any ? 'Live runs use the model key from your local .env.' : 'No model key was found (GEMINI_API_KEY or GROQ_API_KEY in .env). The run will refuse to start and say what is missing.';
+      const ok = M.live; const any = ok.gemini || ok.groq || ok.claude;
+      $('#blurb').textContent = any ? 'Live runs use the model key from your local .env, or your AWS login for Claude.' : 'No model key was found (GEMINI_API_KEY or GROQ_API_KEY in .env, or an AWS login for Claude). The run will refuse to start and say what is missing.';
     } else {
       const p = M.presets.find(x => x.id === $('#preset').value);
       $('#blurb').textContent = p ? p.blurb : '';

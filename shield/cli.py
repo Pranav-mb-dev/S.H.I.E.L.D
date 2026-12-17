@@ -130,9 +130,9 @@ def seed(ctx: typer.Context, reset: bool = typer.Option(False, "--reset")) -> No
 @app.command()
 def run(ctx: typer.Context, case: str = typer.Option(..., "--case"),
         mode: str = typer.Option("stub", "--mode", help="stub or live"),
-        provider: Optional[str] = typer.Option(None, "--provider", help="live mode: gemini "
-                                               "or groq (default: SHIELD_PROVIDER, else "
-                                               "gemini)")) -> None:
+        provider: Optional[str] = typer.Option(None, "--provider", help="live mode: gemini, "
+                                               "groq or claude (default: SHIELD_PROVIDER, "
+                                               "else gemini)")) -> None:
     """Run a case up to the approval point."""
     def go() -> None:
         rt = _open(ctx, mode, provider)

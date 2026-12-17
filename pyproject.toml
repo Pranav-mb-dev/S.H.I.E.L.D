@@ -9,9 +9,9 @@ requires-python = ">=3.11"
 dependencies = ["pydantic>=2.6", "pyyaml", "typer", "rich", "cryptography"]
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx2>=2.18,<3"]
+dev = ["pytest", "httpx2>=2.18,<3", "anthropic[bedrock]>=2.22,<3"]
 p2 = ["hypothesis"]
-live = ["google-genai>=3.8,<4", "httpx2>=2.18,<3"]
+live = ["google-genai>=3.8,<4", "httpx2>=2.18,<3", "anthropic[bedrock]>=2.22,<3"]
 
 [project.scripts]
 shield = "shield.cli:app"

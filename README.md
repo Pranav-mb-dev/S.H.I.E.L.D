@@ -18,7 +18,7 @@ In one sentence: agents widen and organise the investigation; deterministic chec
 action. (PRD decision D6.)
 
 **Status.** Stub mode is the default and is what the tests and the stub-mode results use.
-Live mode (Google Gemini by default, or Groq) is built: `shield run --mode live` and
+Live mode (Google Gemini by default, Groq, or Claude on Amazon Bedrock) is built: `shield run --mode live` and
 `shield attack B A1 A2 A7 --mode live`; see "Live mode" below. Live results are reported separately in
 [docs/results.md](docs/results.md).
 
@@ -87,7 +87,7 @@ shield attack B A1 A2 A7 --mode live --pace 60   # wait 60 s between scenarios (
 ```
 
 A missing variable stops the command with a message naming it (never its value). The
-provider uses temperature 0, Gemini's native JSON-schema output, and the token counts the
+Gemini provider uses temperature 0, Gemini's native JSON-schema output, and the token counts the
 provider reports. Rate-limit and quota errors (HTTP 429) are retried 5 times, waiting at
 least the delay the server asks for (otherwise jittered exponential backoff), within a
 120 s wait budget per call; 5xx and network errors 3 times; other errors, such as a bad
@@ -115,7 +115,7 @@ shield seed --reset
 shield run --case CASE-B --mode live --provider groq
 ```
 
-`--provider gemini|groq` is an option of `shield run`. `SHIELD_PROVIDER=groq` (environment or
+`--provider gemini|groq|claude` is an option of `shield run`. `SHIELD_PROVIDER=groq` (environment or
 `.env`) does the same and also applies to `shield attack ... --mode live`; `--provider` wins
 if both are set. `SHIELD_LLM_MODEL` is the Gemini model and is ignored for Groq.
 
@@ -126,7 +126,30 @@ with our schema sent as text. CASE-B has not passed live on Groq yet (see
 `llama-3.3-70b-versatile` because Groq shut that model down for free and developer accounts
 on 2026-08-16 (https://console.groq.com/docs/deprecations).
 
-To see each reply with its tokens and latency, for either provider, set `SHIELD_LLM_TRACE` to
+### Using Claude instead (Amazon Bedrock)
+
+Claude runs through Amazon Bedrock with your AWS login, so there is no Claude key to store.
+The AWS account needs access to the model in Bedrock and permission to call it
+(`bedrock-mantle:CreateInference`), and is billed for the calls.
+
+```sh
+pip install -e ".[live]"
+aws configure                      # or: aws sso login --profile <name>
+# .env (or export them)
+AWS_REGION=<region>                # optional if your AWS profile sets one
+AWS_PROFILE=<name>                 # optional; default profile otherwise
+SHIELD_CLAUDE_MODEL=<model id>     # optional; default anthropic.claude-opus-5-5
+
+shield seed --reset
+shield run --case CASE-B --mode live --provider claude
+```
+
+A Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` is used instead of the AWS login when set.
+Access keys are read from the AWS CLI's own files or the real environment, not from `.env`.
+Use a Claude 4.7 or later model. Claude has not been run live in this project yet; see
+[docs/limitations.md](docs/limitations.md).
+
+To see each reply with its tokens and latency, for any provider, set `SHIELD_LLM_TRACE` to
 a file path. The trace holds case data.
 
 ## Web walkthrough

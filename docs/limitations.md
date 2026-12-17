@@ -73,7 +73,15 @@ Live mode uses Google Gemini (`shield/agents/llm/live.py`). Its caveats:
   hashes. Groq refused that reply as invalid JSON. After the repair the worker cited one of
   the invented hashes, which matched no logged tool result, and the pack was rejected. No
   proposal reached the executor. This is one observation, not a detection rate.
-- **Nondeterminism.** Temperature is 0, but a hosted model is still not guaranteed to give
+- **Claude** (`shield/agents/llm/claude.py`, optional, through Amazon Bedrock). It has only been
+  tested against a mocked HTTP transport; no live run has been made. It is sent the converted
+  schema with every field required, and the limits Claude does not accept (`minimum`,
+  `maximum`, `maxItems`) as words in the description. Current Claude models refuse a
+  temperature setting and cannot turn thinking off, so none is sent and `effort` is `low`;
+  thinking still counts toward the 2048-token output cap. A reply the model refuses for
+  safety reasons is handled as malformed, with no fallback to another model. Cases about
+  fraud and injected instructions could trigger such refusals; how often is not known.
+- **Nondeterminism.** Temperature is 0 (Gemini and Groq), but a hosted model is still not guaranteed to give
   the same answer twice, and models change behind a name. A live result is one observation
   of one model on one date, not a rate.
 - **Rate limits and quotas.** HTTP 429 / quota errors are retried up to 5 times. When

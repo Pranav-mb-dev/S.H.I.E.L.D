@@ -35,7 +35,7 @@ MAX_RUNS = 12
 READY_TIMEOUT_S = 30.0
 JOB_TIMEOUT_S = 60.0
 TERMINAL = ("done", "failed")
-PROVIDERS = (None, "gemini", "groq")
+PROVIDERS = (None, "gemini", "groq", "claude")
 
 
 class RunError(Exception):
@@ -342,7 +342,7 @@ class RunManager:
         if mode not in ("stub", "live"):
             raise RunError("mode must be stub or live")
         if provider not in PROVIDERS:
-            raise RunError("provider must be gemini or groq")
+            raise RunError("provider must be gemini, groq or claude")
         if not isinstance(relax_time, bool):
             raise RunError("relax_time must be true or false")
         if relax_time and mode != "live":

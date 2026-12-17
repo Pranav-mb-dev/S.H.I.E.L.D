@@ -22,5 +22,8 @@ def make_provider(kind: str, *, threshold: ThresholdPolicy,
         if name == "groq":
             from shield.agents.llm.groq import make_groq_provider
             return make_groq_provider()
+        if name == "claude":
+            from shield.agents.llm.claude import make_claude_provider
+            return make_claude_provider()
         return make_live_provider(chosen=True) if name else make_live_provider()
     raise ValueError(f"unknown provider kind {kind!r}; expected 'stub' or 'live'")

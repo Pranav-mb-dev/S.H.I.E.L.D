@@ -107,7 +107,7 @@ def test_meta_lists_cases_presets_and_hides_secrets(srv, monkeypatch):
     assert st == 200
     assert set(d["cases"]) == set(CASES) and {p["id"] for p in d["presets"]} == set(PRESETS)
     assert d["policy"]["threshold"]["min_inbound_total"] == 300000
-    assert d["live"] == {"gemini": True, "groq": d["live"]["groq"]}
+    assert d["live"] == {"gemini": True, "groq": False, "claude": False}
     text = json.dumps(d)
     assert "AIza-test-secret-value-1234" not in text
     assert "pbkdf2" not in text.lower() and "approvers" not in d["policy"]
@@ -306,6 +306,23 @@ def test_other_presets_never_reach_a_write(srv, preset):
                    for e in events)
     st, v = jcall(srv, "POST", f"/api/runs/{rid}/verify", {})
     assert st == 200 and v["ok"] is True
+
+
+@pytest.mark.parametrize("var", ["AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_BEARER_TOKEN_BEDROCK"])
+def test_meta_says_claude_is_ready_when_aws_is_set_up(srv, monkeypatch, var):
+    monkeypatch.setenv(var, "aws-test-value-1234")
+    _, d = jcall(srv, "GET", "/api/meta")
+    assert d["live"]["claude"] is True and "aws-test-value-1234" not in json.dumps(d)
+
+
+def test_live_claude_without_a_region_is_a_clear_400(srv):
+    st, d = jcall(srv, "POST", "/api/runs", {"mode": "live", "provider": "claude"})
+    assert st == 400 and "AWS_REGION" in d["error"]
+
+
+def test_unknown_provider_is_refused(srv):
+    st, d = jcall(srv, "POST", "/api/runs", {"mode": "live", "provider": "openai"})
+    assert st == 400 and "claude" in d["error"]
 
 
 def test_a9_extra_roles_are_refused_after_the_lock(srv):
