@@ -7,75 +7,97 @@
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<div class="wrap">
-  <header class="top">
-    <div>
-      <h1>S.H.I.E.L.D. — watch a case run</h1>
-      <p>Each run executes the project's real code on synthetic data and streams every audit-log entry here as it is written. Choose stub mode (scripted agents) or live mode (a real model), press Run, and follow the flow step by step.</p>
+<header class="top">
+  <span class="brand">S.H.I.E.L.D.</span>
+  <span class="runname" id="runname"></span>
+  <span class="badge" id="runstate" role="status" aria-live="polite">idle</span>
+  <span class="badge" id="modeBadge">NO RUN YET</span>
+  <span class="sub" id="modeSub">control layer real</span>
+  <button class="btn" id="choose" type="button" hidden>Choose scenario</button>
+</header>
+
+<main class="wrap">
+  <section id="launch" aria-labelledby="launchTitle">
+    <h1 id="launchTitle">Watch a fraud case run, step by step</h1>
+    <p class="lede">AI agents investigate. Plain code decides what they may touch. A human approves the only write. Each run executes the project's real code on synthetic data.</p>
+
+    <div class="runbar">
+      <label>Mode
+        <select id="mode"><option value="stub">Stub · scripted agents</option><option value="live">Live · real model</option></select>
+      </label>
+      <label id="caseWrap" hidden>Case <select id="case"></select></label>
+      <label id="provWrap" hidden>Model provider
+        <select id="provider"><option value="">default (Gemini)</option><option value="gemini">Gemini</option><option value="groq">Groq</option><option value="claude">Claude (Amazon Bedrock)</option></select>
+      </label>
+      <label id="relaxWrap" class="check" hidden><span><input type="checkbox" id="relax" checked> Allow 5x longer time limits</span></label>
+    </div>
+
+    <fieldset class="cards" id="presetWrap"><legend>Pick a scenario</legend></fieldset>
+    <p class="blurb" id="blurb" hidden></p>
+    <p class="note" id="livenote" hidden>Live mode sends this case's synthetic data and the agents' prompts to the model provider, using the key in your local .env (it is never shown on this page). Real models can be slow, or refuse; the run still ends safely. The project's default time limits (supervisor 120 s, case 240 s, worker 90 s) assume a fast model. With the 5x option on, only those time limits are multiplied for this run, on its own temporary policy copy. Call and token limits and every other rule are unchanged.</p>
+
+    <div class="gorow">
+      <button class="btn play big-btn" id="start" type="button">▶ Run</button>
+      <span id="startMsg" class="errline" role="alert"></span>
+    </div>
+
+    <details class="how"><summary>How this works</summary>
+      <ul>
+        <li><b>Stub mode</b> runs the project's real control layer with scripted stand-ins for the LLM agents. It is instant, free and repeatable, and it includes attack scenarios.</li>
+        <li><b>Live mode</b> uses a real model (needs a key in your local .env) for the supervisor and workers. Everything else is identical.</li>
+        <li>A run stops at the human approval step. You approve or reject with a demo PIN; only then does the executor write.</li>
+      </ul>
       <div class="legend" aria-label="Colour key">
         <span><i style="background:var(--llm)"></i>LLM agent (untrusted)</span>
         <span><i style="background:var(--code)"></i>Plain code (trusted)</span>
         <span><i style="background:var(--human)"></i>Human</span>
         <span><i style="background:var(--sys)"></i>Bank systems</span>
       </div>
-    </div>
-    <div><span class="badge" id="modeBadge">NO RUN YET</span> <span class="badge" id="modeSub">control layer real</span></div>
-  </header>
-
-  <section class="runbar" aria-label="Start a run">
-    <label>Mode
-      <select id="mode"><option value="stub">Stub · scripted agents</option><option value="live">Live · real model</option></select>
-    </label>
-    <label id="presetWrap">Scenario <select id="preset"></select></label>
-    <label id="caseWrap" hidden>Case <select id="case"></select></label>
-    <label id="provWrap" hidden>Model provider
-      <select id="provider"><option value="">default (Gemini)</option><option value="gemini">Gemini</option><option value="groq">Groq</option><option value="claude">Claude (Amazon Bedrock)</option></select>
-    </label>
-    <label id="relaxWrap" class="check" hidden><span><input type="checkbox" id="relax" checked> Allow 5x longer time limits</span></label>
-    <button class="btn play" id="start" type="button">▶ Run</button>
-    <span class="badge" id="runstate" role="status" aria-live="polite">idle</span>
-  </section>
-  <p class="blurb" id="blurb"></p>
-  <p class="note" id="livenote" hidden>Live mode sends this case's synthetic data and the agents' prompts to the model provider, using the key in your local .env (it is never shown on this page). Real models can be slow, or refuse; the run still ends safely. The project's default time limits (supervisor 120 s, case 240 s, worker 90 s) assume a fast model. With the 5x option on, only those time limits are multiplied for this run, on its own temporary policy copy. Call and token limits and every other rule are unchanged.</p>
-
-  <div class="ctl" role="group" aria-label="Playback controls">
-    <button class="btn" id="prev" type="button" aria-label="Previous step">◀ Prev</button>
-    <button class="btn play" id="play" type="button" aria-label="Play">▶ Play</button>
-    <button class="btn" id="next" type="button" aria-label="Next step">Next ▶</button>
-    <div class="grow"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Scrub through the run"><span class="cnt" id="cnt"></span></div>
-    <button class="btn" id="live" type="button" title="Jump to the newest step">Latest ⏭</button>
-    <label class="sub" for="spd">Speed</label>
-    <select id="spd" aria-label="Playback speed"><option value="2">0.5×</option><option value="1" selected>1×</option><option value="0.5">2×</option></select>
-  </div>
-
-  <section id="approvalPanel" hidden aria-label="Human approval">
-    <h3>Human approval</h3>
-    <p class="sub" style="margin:0 0 10px">The run is waiting. Nothing is written to the bank until an approver decides. Demo approvers for the synthetic data are listed in the README (the person who opened the case is refused).</p>
-    <div class="row">
-      <label>Approver <select id="approver"></select></label>
-      <label>PIN <input id="pin" type="password" autocomplete="off" maxlength="64"></label>
-      <button class="btn play" id="approve" type="button">Approve</button>
-      <button class="btn warn" id="reject" type="button">Reject</button>
-    </div>
-    <p id="approvalMsg" role="status" aria-live="polite"></p>
+    </details>
   </section>
 
-  <div class="main">
-    <nav class="rail" id="rail" aria-label="Stages"></nav>
-    <section class="stage">
-      <div class="sh"><span class="k" id="sk"></span><h2 id="st"></h2><div class="w" id="sw"></div><div class="w ref" id="sr"></div></div>
-      <div class="cap" id="cap" aria-live="polite"></div>
-      <div class="lanes" id="lanes" aria-hidden="true"></div>
-      <div class="detail" id="detail"></div>
-      <div class="logp">
-        <h3><span>Audit log (append-only, hash-chained)</span><span id="logn" class="mono"></span></h3>
-        <div class="logbox" id="logbox" role="log" aria-label="Audit log entries so far"></div>
+  <section id="show" hidden aria-label="The run">
+    <div class="sh"><h2 id="st"></h2><span class="k" id="sk"></span><div class="w" id="sw"></div></div>
+    <div class="mapbox"><svg id="map" aria-hidden="true"></svg></div>
+    <div class="cap" id="cap"><b class="stamp" id="stamp"></b><span id="capText" aria-live="polite"></span></div>
+    <div class="wait" id="wait" hidden>Waiting for the next step… <span id="waitsec"></span></div>
+
+    <section id="approvalPanel" hidden aria-label="Human approval">
+      <h3>Human approval</h3>
+      <p class="sub" style="margin:0 0 10px">The run is waiting. Nothing is written to the bank until an approver decides. Demo approvers for the synthetic data are listed in the README (the person who opened the case is refused).</p>
+      <div class="row">
+        <label>Approver <select id="approver"></select></label>
+        <label>PIN <input id="pin" type="password" autocomplete="off" maxlength="64"></label>
+        <button class="btn play" id="approve" type="button">Approve</button>
+        <button class="btn warn" id="reject" type="button">Reject</button>
       </div>
+      <p id="approvalMsg" role="status" aria-live="polite"></p>
     </section>
+
+    <div class="detail" id="detail"></div>
+    <p class="ref" id="sr"></p>
+
+    <details class="logp" id="logp">
+      <summary><span>Audit log (append-only, hash-chained)</span> <span id="logn" class="mono"></span></summary>
+      <div class="logbox" id="logbox" role="log" tabindex="0" aria-label="Audit log entries so far"></div>
+    </details>
+  </section>
+</main>
+
+<div class="dock" id="dock" hidden>
+  <nav class="rail" id="rail" aria-label="Stages"></nav>
+  <div class="ctl" role="group" aria-label="Playback controls">
+    <button class="btn" id="prev" type="button" aria-label="Previous step">◀<span class="lbl"> Prev</span></button>
+    <button class="btn play" id="play" type="button" aria-label="Play">▶ Play</button>
+    <button class="btn" id="next" type="button" aria-label="Next step"><span class="lbl">Next </span>▶</button>
+    <div class="grow"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Scrub through the run"><span class="cnt" id="cnt"></span></div>
+    <button class="btn" id="live" type="button" aria-label="Latest step" title="Jump to the newest step"><span class="lbl">Latest </span>⏭</button>
+    <select id="spd" aria-label="Playback speed"><option value="2">0.5×</option><option value="1" selected>1×</option><option value="0.5">2×</option></select>
   </div>
 </div>
 <script src="/flow.js"></script>
 <script src="/views.js"></script>
+<script src="/map.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

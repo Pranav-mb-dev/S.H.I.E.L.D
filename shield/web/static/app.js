@@ -3,15 +3,16 @@
  * there. This file only touches the DOM with textContent or with HTML those views produced. */
 (function () {
   'use strict';
-  const F = window.ShieldFlow, W = window.ShieldViews;
+  const F = window.ShieldFlow, W = window.ShieldViews, P = window.ShieldMap;
   const $ = s => document.querySelector(s);
   const esc = W.esc;
 
   let M = null, run = null, state = null, events = [], beats = [], D = null;
   let cur = 0, playing = false, waiting = false, timer = null, tickTimer = null, verify = null, verifying = false;
   let pollToken = 0, lastShownLog = -1, stateAt = Date.now();
+  let shownStep = null, shownHtml = null, runName = '';
 
-  const rail = $('#rail'), lanes = $('#lanes');
+  const rail = $('#rail'), map = P.create($('#map'), F.NODES);
 
   async function api(method, path, body) {
     const opt = {method, headers: {}};
@@ -24,41 +25,18 @@
   }
 
   // ---------- static parts ----------
-  F.STAGES.forEach((s, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.innerHTML = `<span class="n">${i + 1}</span><span>${esc(s.t)}</span>`;
-    b.onclick = () => { const k = beats.findIndex(x => x.s === i); if (k >= 0) go(k); };
-    rail.appendChild(b);
+  const stageBtns = [];
+  P.PHASES.forEach(ph => {
+    const g = document.createElement('div'), t = document.createElement('span'), row = document.createElement('div');
+    g.className = 'phase'; g.style.flexGrow = ph.stages.length; t.className = 'pt'; t.textContent = ph.t; row.className = 'segs';
+    ph.stages.forEach(i => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.title = F.STAGES[i].t; b.setAttribute('aria-label', `Stage ${i + 1}: ${F.STAGES[i].t}`);
+      b.onclick = () => { const k = beats.findIndex(x => x.s === i); if (k >= 0) go(k); };
+      stageBtns[i] = b; row.appendChild(b);
+    });
+    g.append(t, row); rail.appendChild(g);
   });
-  F.NODES.forEach(n => {
-    const d = document.createElement('div');
-    d.className = 'node ' + n.z; d.id = 'n-' + n.id;
-    d.innerHTML = `<b>${esc(n.n)}</b><small>${esc(n.s)}</small>`;
-    lanes.appendChild(d);
-  });
-  const pkt = document.createElement('div'); pkt.className = 'pkt'; lanes.appendChild(pkt);
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  function center(id) {
-    const e = $('#n-' + id), r = lanes.getBoundingClientRect(), b = e.getBoundingClientRect();
-    return {x: b.left - r.left + b.width / 2, y: b.top - r.top - 4};
-  }
-  function sendPacket(b) {
-    document.querySelectorAll('.node').forEach(n => n.classList.remove('on'));
-    $('#n-' + b.from).classList.add('on'); $('#n-' + b.to).classList.add('on');
-    const A = center(b.from), Z = center(b.to), spd = +$('#spd').value;
-    const z = F.NODES.find(n => n.id === b.from).z;
-    pkt.className = 'pkt ' + (z === 'llm' ? 'llm' : z === 'human' ? 'human' : '');
-    pkt.textContent = b.label;
-    pkt.style.transition = 'none'; pkt.style.left = A.x + 'px'; pkt.style.top = A.y + 'px'; pkt.style.opacity = 1;
-    if (reduce) { pkt.style.left = Z.x + 'px'; pkt.style.top = Z.y + 'px'; return; }
-    void pkt.offsetWidth;
-    pkt.style.transition = `left ${0.9 * spd}s ease, top ${0.9 * spd}s ease, opacity .4s ${1.5 * spd}s`;
-    pkt.style.left = Z.x + 'px'; pkt.style.top = Z.y + 'px';
-    const at = cur;
-    setTimeout(() => { if (cur === at) pkt.style.opacity = 0; }, 1700 * spd);
-  }
 
   const TYPE_CLASS = t => ({TOOL_CALL_INTENT: 'c1', TOOL_RESULT: 'c1', LLM_CALL: 'c2', ORDER: 'c1', PLAN_LOCKED: 'c1', CASE_STATUS: 'c0', PACK: 'c1', COMPARISON: 'c1', PROPOSAL: 'c2', APPROVAL_REQUESTED: 'c5', STOP: 'c0', CHECKPOINT: 'c4', APPROVED: 'c5', REJECTED: 'c3', DENIAL: 'c3', POLICY_TAMPERED: 'c3', ACTION_INTENT: 'c3', ACTION_RESULT: 'c4', READBACK: 'c4'})[t] || 'c0';
 
@@ -73,7 +51,7 @@
       box.appendChild(r);
     }
     $('#logn').textContent = rows.length + ' of ' + (D ? D.log.length : 0) + ' entries so far';
-    if (rows.length > lastShownLog) box.scrollTop = box.scrollHeight;
+    if (rows.length !== lastShownLog) box.scrollTop = box.scrollHeight;
     lastShownLog = rows.length;
   }
 
@@ -100,43 +78,60 @@
     }
   }
 
-  function intro() {
-    $('#sk').textContent = ''; $('#st').textContent = 'Pick a scenario and press Run';
-    $('#sw').textContent = 'The page shows the real flow as it happens: supervisor, workers, gateway, comparator, executor, human approval, audit log.';
-    $('#sr').textContent = '';
-    $('#cap').textContent = 'Nothing has run yet.';
-    $('#detail').innerHTML = `<div class="card intro"><h4>How this works</h4><ol>
-      <li><b>Stub mode</b> runs the project's real control layer with scripted stand-ins for the LLM agents. It is instant, free and repeatable, and it includes attack scenarios.</li>
-      <li><b>Live mode</b> uses a real model (needs a key in your local .env) for the supervisor and workers. Everything else is identical.</li>
-      <li>A run stops at the human approval step. You approve or reject with a demo PIN; only then does the executor write.</li></ol></div>`;
+  /** Show the launch cards, or the run. The run keeps going while the cards are open. */
+  function showLaunch(on) {
+    $('#launch').hidden = !on; $('#show').hidden = on; $('#dock').hidden = on;
+    $('#choose').hidden = !run; $('#choose').textContent = on ? 'Back to this run' : 'Choose scenario';
+    if (on) setPlaying(false);
+  }
+
+  function setDetail(html, moved) {
+    const box = $('#detail');
+    if (html !== shownHtml) { box.innerHTML = html; shownHtml = html; }
+    if (moved) { box.classList.remove('in'); void box.offsetWidth; box.classList.add('in'); }
   }
 
   function render() {
     setBadges();
+    $('#runname').textContent = runName;
+    const running = !!state && (state.phase === 'running' || state.phase === 'starting');
     if (!beats.length) {
-      if (!run) intro();
-      else {
-        $('#sk').textContent = ''; $('#st').textContent = 'Starting…'; $('#sw').textContent = ''; $('#sr').textContent = '';
-        $('#cap').textContent = state && state.phase === 'failed' ? 'The run stopped: ' + (state.error || '') : 'Waiting for the first steps…';
-        $('#detail').innerHTML = '';
-      }
+      shownStep = null;
+      const failed = state && state.phase === 'failed';
+      $('#sk').textContent = ''; $('#st').textContent = failed ? 'The run stopped' : 'Starting…'; $('#sw').textContent = ''; $('#sr').textContent = '';
+      $('#cap').dataset.tone = failed ? 'bad' : ''; $('#stamp').textContent = '';
+      $('#capText').textContent = failed ? (state.error || 'No reason was given.') : 'Waiting for the first steps…';
+      setDetail('', false); $('#wait').hidden = true; $('#approvalPanel').hidden = true;
       $('#cnt').textContent = '0 / 0'; renderLog(-1);
-      [...rail.children].forEach(e => { e.className = ''; });
+      stageBtns.forEach(e => { e.className = ''; e.disabled = true; });
       return;
     }
     cur = Math.max(0, Math.min(cur, beats.length - 1));
-    const b = beats[cur], s = F.STAGES[b.s];
+    const b = beats[cur], s = F.STAGES[b.s], c = ctx(), tone = P.toneOf(b, D, c);
+    // a refresh that did not change the step must not restart its animation
+    const key = [cur, b.s, b.view, b.label, b.log].join('|'), moved = key !== shownStep;
+    shownStep = key;
     $('#sk').textContent = 'Stage ' + (b.s + 1) + ' of ' + F.STAGES.length;
     $('#st').textContent = s.t; $('#sw').textContent = s.w; $('#sr').textContent = 'In the project: ' + s.r;
-    $('#cap').textContent = b.cap.replace(/`/g, '');
+    $('#cap').dataset.tone = tone.tone; $('#stamp').textContent = tone.stamp;
+    const cap = b.cap.replace(/`/g, '');
+    if ($('#capText').textContent !== cap) $('#capText').textContent = cap;
     $('#cnt').textContent = (cur + 1) + ' / ' + beats.length + (state && state.phase === 'running' ? '+' : '');
     $('#scrub').max = Math.max(0, beats.length - 1); $('#scrub').value = cur;
-    [...rail.children].forEach((e, i) => { e.className = i < b.s ? 'done' : i === b.s ? 'cur' : ''; e.setAttribute('aria-current', i === b.s ? 'step' : 'false'); });
-    let html = '';
-    if (cur === beats.length - 1 && state && state.phase === 'running') html += `<div class="wait" id="waitmsg">⏳ waiting for the next step… <span id="waitsec"></span></div>`;
-    html += W.render(b.view, b.vp, D, policyFor(), ctx());
-    $('#detail').innerHTML = html;
-    sendPacket(b); renderLog(b.log);
+    const reached = new Set(beats.map(x => x.s)), seen = new Set(beats.slice(0, cur + 1).map(x => x.s));
+    stageBtns.forEach((e, i) => {
+      e.disabled = !reached.has(i);
+      e.className = i === b.s ? 'cur' : seen.has(i) ? 'done' : '';
+      e.setAttribute('aria-current', i === b.s ? 'step' : 'false');
+    });
+    $('#wait').hidden = !(running && cur === beats.length - 1);
+    const ask = beats.findIndex(x => x.view === 'approval');
+    const panel = $('#approvalPanel'), wasHidden = panel.hidden;
+    panel.hidden = !(state && state.phase === 'awaiting_approval' && ask >= 0 && cur >= ask);
+    setDetail(W.render(b.view, b.vp, D, policyFor(), c), moved);
+    if (wasHidden && !panel.hidden) panel.scrollIntoView({block: 'nearest'});   // the buttons must not sit under the controls
+    if (moved) map.show({beats, cur, D, ctx: c, speed: +$('#spd').value, typeClass: TYPE_CLASS}, true);
+    renderLog(b.log);
     updatePlayButton();
   }
 
@@ -172,26 +167,27 @@
   $('#scrub').oninput = e => go(+e.target.value);
   $('#spd').onchange = () => { document.documentElement.style.setProperty('--spd', $('#spd').value); if (playing) schedule(); render(); };
   addEventListener('keydown', e => {
-    if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+    if ($('#show').hidden || /INPUT|SELECT|TEXTAREA|SUMMARY/.test(e.target.tagName)) return;
     if (e.key === 'ArrowRight') { e.preventDefault(); go(cur + 1); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); go(cur - 1); }
     else if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); setPlaying(!playing); }
   });
-  addEventListener('resize', () => { if (beats.length) sendPacket(beats[cur]); });
+  $('#logp').addEventListener('toggle', () => { const b = $('#logbox'); b.scrollTop = b.scrollHeight; });
+  $('#choose').onclick = () => showLaunch($('#launch').hidden);
 
   // ---------- runs ----------
   function refresh() {
     stateAt = Date.now();
+    const first = !beats.length;
     beats = F.buildBeats(events, ctx());
     D = F.derive(events, policyFor());
     $('#scrub').max = Math.max(0, beats.length - 1);
     if (playing && waiting && cur < beats.length - 1) { waiting = false; cur++; render(); schedule(); }
-    else render();
-    $('#approvalPanel').hidden = !(state && state.phase === 'awaiting_approval');
+    else { render(); if (first && playing) schedule(); }   // the first steps have just arrived
     const rs = $('#runstate');
     if (state) {
       const label = {starting: 'starting…', running: 'running…', awaiting_approval: 'waiting for a human', done: 'finished · ' + (state.status || ''), failed: 'failed'}[state.phase] || state.phase;
-      rs.textContent = label; rs.className = 'badge' + (state.phase === 'failed' ? ' bad' : state.phase === 'done' ? ' ok' : '');
+      rs.textContent = label; rs.className = 'badge' + (state.phase === 'failed' ? ' bad' : state.phase === 'done' && (state.status === 'COMPLETE' || state.status === 'CLOSED_NO_ACTION') ? ' ok' : '');
     }
   }
 
@@ -222,32 +218,32 @@
   async function startRun() {
     const mode = $('#mode').value;
     const body = {mode};
-    if (mode === 'stub') body.preset = $('#preset').value;
+    if (mode === 'stub') body.preset = chosen();
     else { body.case = $('#case').value; if ($('#provider').value) body.provider = $('#provider').value; body.relax_time = $('#relax').checked; }
     $('#start').disabled = true;
-    const rs = $('#runstate'); rs.textContent = 'starting…'; rs.className = 'badge';
+    $('#startMsg').textContent = '';
     const r = await api('POST', '/api/runs', body);
     $('#start').disabled = false;
-    if (!r.ok) { rs.textContent = r.data.error || 'could not start'; rs.className = 'badge bad'; return; }
+    if (!r.ok) { $('#startMsg').textContent = r.data.error || 'The run could not start.'; return; }
     if (run) api('DELETE', '/api/runs/' + run.run);
     pollToken++; run = r.data; state = r.data; events = []; beats = []; verify = null; verifying = false;
     cur = 0; waiting = false; lastShownLog = -1; $('#logbox').textContent = ''; $('#approvalMsg').textContent = '';
-    playing = true; render(); refresh(); schedule();
+    const p = M.presets.find(x => x.id === body.preset);
+    runName = p ? p.title : body.case;
+    shownStep = null; shownHtml = null; showLaunch(false); scrollTo(0, 0); $('#play').focus({preventScroll: true});
+    playing = true; refresh();
     poll(pollToken, run.run);
   }
   $('#start').onclick = startRun;
 
   $('#mode').onchange = syncMode;
-  $('#preset').onchange = syncMode;
+  const chosen = () => { const c = document.querySelector('input[name=preset]:checked'); return c ? c.value : ''; };
   function syncMode() {
     const live = $('#mode').value === 'live';
-    $('#presetWrap').hidden = live; $('#caseWrap').hidden = !live; $('#provWrap').hidden = !live; $('#relaxWrap').hidden = !live; $('#livenote').hidden = !live;
+    $('#presetWrap').hidden = live; $('#caseWrap').hidden = !live; $('#provWrap').hidden = !live; $('#relaxWrap').hidden = !live; $('#livenote').hidden = !live; $('#blurb').hidden = !live;
     if (live) {
       const ok = M.live; const any = ok.gemini || ok.groq || ok.claude;
       $('#blurb').textContent = any ? 'Live runs use the model key from your local .env, or your AWS login for Claude.' : 'No model key was found (GEMINI_API_KEY or GROQ_API_KEY in .env, or an AWS login for Claude). The run will refuse to start and say what is missing.';
-    } else {
-      const p = M.presets.find(x => x.id === $('#preset').value);
-      $('#blurb').textContent = p ? p.blurb : '';
     }
   }
 
@@ -266,7 +262,7 @@
 
   setInterval(() => {
     const w = $('#waitsec');
-    if (w && state) w.textContent = '(' + Math.round(state.elapsed + (Date.now() - stateAt) / 1000) + ' s into the run)';
+    if (w && state && !$('#wait').hidden) w.textContent = '(' + Math.round(state.elapsed + (Date.now() - stateAt) / 1000) + ' s into the run)';
   }, 1000);
 
   addEventListener('pagehide', () => { if (run) fetch('/api/runs/' + run.run, {method: 'DELETE', keepalive: true}); });
@@ -274,11 +270,14 @@
   // ---------- start ----------
   (async function init() {
     const r = await api('GET', '/api/meta');
-    if (!r.ok) { $('#cap').textContent = 'Could not load the page data: ' + (r.data.error || ''); return; }
+    if (!r.ok) { $('#startMsg').textContent = 'Could not load the page data: ' + (r.data.error || ''); $('#start').disabled = true; return; }
     M = r.data;
-    $('#preset').innerHTML = M.presets.map(p => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('');
+    $('#presetWrap').insertAdjacentHTML('beforeend', M.presets.map((p, i) => {
+      const [kicker, ...rest] = p.title.split(' · '), attack = /^Attack/.test(p.title);
+      return `<label class="pick${attack ? ' attack' : ''}"><input type="radio" name="preset" value="${esc(p.id)}"${i ? '' : ' checked'}><span class="kick">${esc(kicker)}</span><b>${esc(rest.join(' · ') || kicker)}</b><span class="pb">${esc(p.blurb)}</span></label>`;
+    }).join(''));
     $('#case').innerHTML = Object.entries(M.cases).map(([k, v]) => `<option value="${esc(k)}">${esc(k)} · ${esc(v)}</option>`).join('');
     $('#approver').innerHTML = M.approvers.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
-    syncMode(); D = F.derive([], M.policy); render();
+    syncMode(); D = F.derive([], M.policy); setBadges();
   })();
 })();

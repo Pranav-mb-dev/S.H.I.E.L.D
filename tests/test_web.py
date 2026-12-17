@@ -83,7 +83,7 @@ def types(events):
 def test_page_and_assets_are_served_with_a_strict_policy(srv):
     for path, ctype in (("/", "text/html"), ("/app.css", "text/css"),
                         ("/flow.js", "text/javascript"), ("/views.js", "text/javascript"),
-                        ("/app.js", "text/javascript")):
+                        ("/map.js", "text/javascript"), ("/app.js", "text/javascript")):
         st, hd, body = call(srv, "GET", path)
         assert st == 200 and hd["Content-Type"].startswith(ctype) and len(body) > 10, path
         assert "script-src 'self'" in hd["Content-Security-Policy"]
@@ -120,7 +120,7 @@ def test_meta_policy_has_every_field_the_page_reads(srv):
     st, d = jcall(srv, "GET", "/api/meta")
     pol = d["policy"]
     used = set()
-    for name in ("views.js", "flow.js", "app.js"):
+    for name in ("views.js", "flow.js", "map.js", "app.js"):
         text = (ROOT / "web" / "static" / name).read_text(encoding="utf-8")
         used |= set(re.findall(r"\bM\.([a-z_]+)", text))
     used -= {"policy", "live", "presets", "cases", "approvers", "time_factor"}   # top-level meta, not policy

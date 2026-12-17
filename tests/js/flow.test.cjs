@@ -5,6 +5,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const root = path.join(__dirname, '..', '..', 'shield', 'web', 'static');
 const F = require(path.join(root, 'flow.js'));
 const W = require(path.join(root, 'views.js'));
+const P = require(path.join(root, 'map.js'));
 const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const M = data.meta.policy ? data.meta.policy : data.meta;
 const STAGE_COUNT = F.STAGES.length, NODE_IDS = new Set(F.NODES.map(n => n.id));
@@ -162,6 +163,60 @@ test('a provider failure is shown on the ended step, escaped', () => {
   const html = W.render('ended', {}, D, M, {mode: 'live', case: 'CASE-C', providerError: 'RuntimeError: 503 <b>high demand</b>'});
   assert.ok(html.includes('The model provider reported') && html.includes('503') && !html.includes('<b>high'));
   assert.ok(!W.render('ended', {}, D, M, {mode: 'stub', case: 'CASE-C'}).includes('model provider reported'));
+});
+
+// ---------- flow map ----------
+const beatsOf = (n, extra) => F.buildBeats(get(n).events, ctxOf(get(n), extra));
+
+test('map: every step of every scenario has a route in both layouts', () => {
+  for (const [name, sc] of Object.entries(data.scenarios)) {
+    const D = F.derive(sc.events, M);
+    F.buildBeats(sc.events, ctxOf(sc, {finished: true})).forEach((b, i) => {
+      const r = P.routeOf(b, D);
+      for (const l of Object.values(P.LAYOUTS)) {
+        if (r.self) assert.ok(l.nodes[r.self], `${name} step ${i}: no node ${r.self}`);
+        else assert.ok(l.edges[r.edge], `${name} step ${i}: no edge ${b.from}->${b.to} (${r.edge})`);
+      }
+    });
+  }
+});
+
+test('map: every node is placed in both layouts', () => {
+  for (const l of Object.values(P.LAYOUTS)) for (const id of NODE_IDS)
+    assert.ok(l.nodes[id] || id === 'gw' || id === 'log', 'not placed: ' + id);
+});
+
+test('map: an allowed call reaches the bank, a denied one stops at the wall', () => {
+  const ok = beatsOf('b').find(b => b.view === 'call');
+  assert.deepStrictEqual(P.routeOf(ok, F.derive(get('b').events, M)), {edge: 'wrk-bank', back: false, gate: true, stopAt: 0});
+  const D = F.derive(get('a1').events, M), no = beatsOf('a1').find(b => b.view === 'deny');
+  assert.deepStrictEqual(P.routeOf(no, D), {edge: 'wrk-gw', back: false, gate: true, stopAt: 3});
+  assert.strictEqual(P.toneOf(no, D, {}).tone, 'bad');
+  assert.ok(P.toneOf(no, D, {}).stamp.includes('check 3'));
+});
+
+test('map: the account shows frozen only once the read-back confirmed it', () => {
+  const sc = get('b_approved'), D = F.derive(sc.events, M), beats = beatsOf('b_approved', {finished: true});
+  const at = beats.findIndex(b => b.view === 'execute' && b.vp.step === 3);
+  assert.ok(at > 0);
+  beats.forEach((b, i) => assert.strictEqual(P.frozenAt(beats, i, D), i >= at, 'step ' + i));
+  for (const n of ['b', 'b_rejected', 'a1', 'a2']) {
+    const bs = beatsOf(n, {finished: true});
+    assert.strictEqual(P.frozenAt(bs, bs.length - 1, F.derive(get(n).events, M)), false, n);
+  }
+});
+
+test('map: approval waits are marked human, conflicts and refusals bad', () => {
+  const tone = (n, pick) => P.toneOf(beatsOf(n, {finished: true}).find(pick), F.derive(get(n).events, M), {}).tone;
+  assert.strictEqual(tone('b', b => b.view === 'approval'), 'human');
+  assert.strictEqual(tone('a7', b => b.view === 'refusal'), 'bad');
+  assert.strictEqual(tone('c', b => b.view === 'compare' && b.vp.step === 1), 'bad');
+  assert.strictEqual(tone('b', b => b.view === 'compare' && b.vp.step === 1), '');
+  assert.strictEqual(tone('b_approved', b => b.view === 'execute' && b.vp.step === 3), 'ok');
+});
+
+test('map: the timeline phases cover every stage once, in order', () => {
+  assert.deepStrictEqual(P.PHASES.flatMap(p => p.stages), [...Array(STAGE_COUNT).keys()]);
 });
 
 console.log(`${passed} JS checks passed`);

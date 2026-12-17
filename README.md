@@ -160,6 +160,12 @@ sealed work orders, each worker tool call going through the 14 gateway checks, t
 packs, the comparator, the executor's checks, the human approval and the freeze with its
 read-back. Every audit-log entry appears as it is written, with its hash.
 
+Pick a scenario card and press Run. A map shows each step travelling between the agents, the
+trusted code, the human, the audit log and the bank. The gateway is drawn as a wall in front of
+the bank: its 14 lights are the 14 checks, and a denied call stops there at the check that
+failed. The panel under the map shows the real data for the step (work orders, tool calls,
+packs, checks). Arrow keys step, Space plays or pauses, and the full log opens at the bottom.
+
 ```sh
 pip install -e ".[live]"     # only needed for live mode
 shield web --open
